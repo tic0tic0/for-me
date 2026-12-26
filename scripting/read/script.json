@@ -1,7 +1,7 @@
 {
   "name": "阅读",
   "entry": "index.tsx",
-  "version": "4.0",
+  "version": "4.1",
   "icon": "text.book.closed.fill",
   "iconImage": null,
   "color": "rgba(47, 107, 216,1)",

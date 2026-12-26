@@ -6536,7 +6536,7 @@ function ReaderHUD({
     return () => clearInterval(timer)
   }, [visible])
   const bookReadSec = readTimeOf(bookId)
-  const bookReadText = bookReadSec > 0 ? "已读 " + readTimeText(bookReadSec) : "刚开始读"
+  const bookReadText = bookReadSec > 0 ? readTimeText(bookReadSec) : "刚开始读"
 
 
   const percent = total > 0 && index >= 0 ? ((index + 1) / total) * 100 : 0
@@ -6574,8 +6574,8 @@ function ReaderHUD({
       animation={fade}
     >
       {/* 顶栏只剩三个东西：返回 · 书名/章节名（点它进书籍详情）· 阅读设置。
-          底栏：左下是本书已读时长胶囊（点开看本书统计），中间章序百分比（点它开目录），
-          右边上一章叠在下一章上方。单手握持时拇指在右下，换章不用横跨屏幕。
+          底栏：左下是与右边等高的本书已读玻璃块（点开看本书统计），中间章序胶囊绝对居中
+          （单独一层对齐屏幕正中心，不受左右宽度影响），右边上下章只留符号圆钮、上一章叠在下一章上方。
           整条都是浮在正文上的液态玻璃，不再有深色底条，也不放铺满全屏的点击层
           （工具栏开着时正文照样能滑）。 */}
 
@@ -6645,118 +6645,121 @@ function ReaderHUD({
         offset={{ x: 0, y: visible ? 0 : 170 }}
         animation={slide}
       >
-        <HStack
-          spacing={10}
+        {/* 目录胶囊单独一层绝对居中：左右两边多宽都不会把它推偏 */}
+        <ZStack
           alignment="bottom"
           padding={{ leading: 12, trailing: 12, bottom: bottomInset + 8 }}
           frame={{ maxWidth: "infinity" }}
         >
-          {/* 左下：本书已读时长。点开是本书统计卡（累计 / 天数 / 单日最久 / 当月每日条） */}
-          <Button
-            buttonStyle="plain"
-            action={tap(() => {
-              onSheetOpen()
-              setShowBookStats(true)
-            })}
-            accessibilityLabel="本书阅读统计"
-            sheet={{
-              isPresented: showBookStats,
-              onChanged: (v: boolean) => {
-                setShowBookStats(v)
-                if (!v) onSheetClosed()
-              },
-              content: (
-                <BookReadStatsSheet
-                  bookId={bookId}
-                  bookTitle={bookTitle}
-                  onClose={() => {
-                    setShowBookStats(false)
-                    onSheetClosed()
-                  }}
-                />
-              ),
-            }}
-          >
-            <HStack
-              spacing={5}
-              frame={{ minHeight: 44 }}
-              padding={pad(13, 0)}
-              contentShape={capsule()}
-              glassEffect={glassTouch()}
-            >
-              <Image systemName="clock" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
-              <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
-                {bookReadText}
-              </Text>
-            </HStack>
-          </Button>
-          <HStack frame={{ maxWidth: "infinity", alignment: "center" }}>
+          <HStack spacing={0} alignment="bottom" frame={{ maxWidth: "infinity" }}>
+            {/* 左下：与右边两颗圆钮等高（44 + 10 + 44）的玻璃块，点开看本书统计 */}
             <Button
               buttonStyle="plain"
               action={tap(() => {
                 onSheetOpen()
-                setShowChapters(true)
+                setShowBookStats(true)
               })}
-              accessibilityLabel="章节目录"
+              accessibilityLabel="本书阅读统计"
               sheet={{
-                isPresented: showChapters,
+                isPresented: showBookStats,
                 onChanged: (v: boolean) => {
-                  setShowChapters(v)
+                  setShowBookStats(v)
                   if (!v) onSheetClosed()
                 },
-                content: chapterSheet(() => {
-                  setShowChapters(false)
-                  onSheetClosed()
-                }),
+                content: (
+                  <BookReadStatsSheet
+                    bookId={bookId}
+                    bookTitle={bookTitle}
+                    onClose={() => {
+                      setShowBookStats(false)
+                      onSheetClosed()
+                    }}
+                  />
+                ),
               }}
             >
-              <HStack
-                frame={{ minHeight: 44 }}
-                padding={pad(14, 0)}
-                contentShape={capsule()}
-                glassEffect={glassTouch()}
-                alignment="center"
+              <VStack
+                spacing={5}
+                alignment="leading"
+                padding={{ leading: 15, trailing: 12 }}
+                frame={{ width: 108, height: 98, alignment: "leading" }}
+                contentShape={rect(R.xl)}
+                glassEffect={glassTouch(rect(R.xl))}
               >
-                <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
-                  {posLine}
+                <HStack spacing={4} alignment="center">
+                  <Image systemName="clock" font="caption2" fontWeight="semibold" foregroundStyle={dimInk} />
+                  <Text font="caption2" fontWeight="medium" foregroundStyle={dimInk} lineLimit={1}>
+                    本书已读
+                  </Text>
+                </HStack>
+                <Text font="subheadline" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
+                  {bookReadText}
                 </Text>
-              </HStack>
+              </VStack>
             </Button>
+
+            <Spacer />
+
+            {/* 右下：上下章只留符号，两颗 44 圆形玻璃钮上下叠放 */}
+            <VStack spacing={10} alignment="trailing">
+              <Button buttonStyle="plain" disabled={!canPrev} action={tap(onPrev)} accessibilityLabel="上一章">
+                <HStack
+                  frame={{ width: 44, height: 44 }}
+                  alignment="center"
+                  contentShape={capsule()}
+                  glassEffect={glassTouch()}
+                  opacity={canPrev ? 1 : 0.45}
+                >
+                  <Image systemName="chevron.up" font="body" fontWeight="semibold" foregroundStyle={ink} />
+                </HStack>
+              </Button>
+              <Button buttonStyle="plain" disabled={!canNext} action={tap(onNext)} accessibilityLabel="下一章">
+                <HStack
+                  frame={{ width: 44, height: 44 }}
+                  alignment="center"
+                  contentShape={capsule()}
+                  glassEffect={glassTouch()}
+                  opacity={canNext ? 1 : 0.45}
+                >
+                  <Image systemName="chevron.down" font="body" fontWeight="semibold" foregroundStyle={ink} />
+                </HStack>
+              </Button>
+            </VStack>
           </HStack>
-          {/* 右下：上一章叠在下一章上方，下一章和左 / 中两颗胶囊同一条底线 */}
-          <VStack spacing={10} alignment="trailing">
-            <Button buttonStyle="plain" disabled={!canPrev} action={tap(onPrev)} accessibilityLabel="上一章">
-              <HStack
-                spacing={4}
-                frame={{ minHeight: 44 }}
-                padding={pad(13, 0)}
-                contentShape={capsule()}
-                glassEffect={glassTouch()}
-                opacity={canPrev ? 1 : 0.45}
-              >
-                <Image systemName="chevron.up" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
-                <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} lineLimit={1}>
-                  上一章
-                </Text>
-              </HStack>
-            </Button>
-            <Button buttonStyle="plain" disabled={!canNext} action={tap(onNext)} accessibilityLabel="下一章">
-              <HStack
-                spacing={4}
-                frame={{ minHeight: 44 }}
-                padding={pad(13, 0)}
-                contentShape={capsule()}
-                glassEffect={glassTouch()}
-                opacity={canNext ? 1 : 0.45}
-              >
-                <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} lineLimit={1}>
-                  下一章
-                </Text>
-                <Image systemName="chevron.right" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
-              </HStack>
-            </Button>
-          </VStack>
-        </HStack>
+
+          {/* 中间：章序胶囊，点它开目录。和左右同一条底线，水平严格居中 */}
+          <Button
+            buttonStyle="plain"
+            action={tap(() => {
+              onSheetOpen()
+              setShowChapters(true)
+            })}
+            accessibilityLabel="章节目录"
+            sheet={{
+              isPresented: showChapters,
+              onChanged: (v: boolean) => {
+                setShowChapters(v)
+                if (!v) onSheetClosed()
+              },
+              content: chapterSheet(() => {
+                setShowChapters(false)
+                onSheetClosed()
+              }),
+            }}
+          >
+            <HStack
+              frame={{ minHeight: 44 }}
+              padding={pad(14, 0)}
+              contentShape={capsule()}
+              glassEffect={glassTouch()}
+              alignment="center"
+            >
+              <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
+                {posLine}
+              </Text>
+            </HStack>
+          </Button>
+        </ZStack>
       </VStack>
     </ZStack>
   )
@@ -9310,17 +9313,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.0"
+    return v ? String(v) : "4.1"
   } catch (e) {
-    return "4.0"
+    return "4.1"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "阅读底栏改版：上一章移到下一章上方，左下角换成本书已读时长胶囊，点开看本书统计（累计 / 天数 / 单日最久 / 当月每日条）"
+const THIS_VERSION_NOTE = "阅读底栏再排：上下章只留上下箭头圆钮，目录胶囊绝对居中，左下角改成与右边等高的本书已读玻璃块"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "4.0", t: "阅读底栏改版：上一章移到下一章上方，左下角换成本书已读时长胶囊，点开看本书统计（累计 / 天数 / 单日最久 / 当月每日条）" },
   { v: "3.99", t: "稳定性优化：取数 / 搜索轮询改真实超时、封面下载防挂死、内存缓存改 LRU、链接与备份导入加校验" },
   { v: "3.98", t: "修章首下拉回上一章只落到章首（换章过渡的等待窗口把「落章末」标记清掉了）" },
   { v: "3.97", t: "修 3.96 换完章白屏：换章过渡改成纸面遮罩" },
