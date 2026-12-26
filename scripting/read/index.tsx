@@ -2583,12 +2583,12 @@ function cacheMeta(
   cacheMetaMany([{ id: bookId, intro, status, cover, cat, title, author }])
 }
 
-/* --------------------- 起点榜单的封面旁路（被动索引） ---------------------
- * 101 站有些书没封面，只能显示文字封面；而起点的月票榜 / 畅销榜里，
- * 同名书往往带官方封面（bookcover.yuewen.com）。
- * 这里只做「被动索引」：用户自己翻到起点榜时顺手把「书名 → 封面」记下来，
- * 以后 101 的榜单 / 书架 / 搜索卡片遇到没封面的同名书就拿来用；
- * 索引里没有就继续用文字封面，绝不为封面去主动搜起点。
+/* --------------------- 起点封面（高清优先 + 主动补索引） ---------------------
+ * 101 站的封面是小图（一两百像素宽），放大就糊；起点官方封面
+ * （bookcover.yuewen.com）地址末尾的数字就是宽度规格，/180 换 /600 即高清版。
+ * 索引来源两条：翻起点榜时顺手记（被动）；首页/收藏的书索引里没有时，
+ * 后台去 m.qidian.com 按书名搜一次，书名+作者都对上才记（主动，见 ensureQdCovers）。
+ * 用的时候作者核对一致的起点封面优先于 101 的图，加载失败逐级退回。
  */
 
 const QD_COVER_KEY = "qd.cover.v1"
@@ -2636,7 +2636,11 @@ function rememberQdCovers(rows: { title: string; author?: string; cover?: string
   const keys = Object.keys(all)
   for (let n = 0; n < keys.length - QD_COVER_MAX; n++) delete all[keys[n]]
   Storage.set(QD_COVER_KEY, all)
+  QD_COVER_CH.emit()
 }
+
+/** 索引变了（榜单顺手记 / 主动搜到）：主页和全站背景据此换上新封面 */
+const QD_COVER_CH = channel<[]>()
 
 /** 按书名取已记下的起点封面；作者对不上（且都不是「佚名」）就当没这本 */
 function qdCoverOf(title: string, author?: string): string {
@@ -2647,6 +2651,129 @@ function qdCoverOf(title: string, author?: string): string {
   const want = flat(author || "")
   if (want && want !== "佚名" && hit.a && hit.a !== want) return ""
   return hit.c
+}
+
+/** 起点封面按显示宽度取规格：地址末尾 /180 换成 /600、/300…；非阅文地址原样返回 */
+function qdCoverSized(url: string, widthPt: number): string {
+  const u = (url || "").trim()
+  if (u.indexOf("bookcover.yuewen.com") < 0) return u
+  const size = widthPt >= 120 ? 600 : widthPt >= 56 ? 300 : 180
+  return u.replace(/\/(90|150|180|300|600)(\.webp)?$/, "/" + size)
+}
+
+/* 主动补封面：搜不到的记一笔，7 天内不再搜；本次运行试过的也不重复试 */
+const QD_MISS_KEY = "qd.cover.miss.v1"
+const QD_MISS_TTL = 7 * 24 * 3600 * 1000
+const qdSearchTried: Record<string, boolean> = {}
+let qdSearchChain: Promise<any> = Promise.resolve()
+
+function qdMissAt(key: string): number {
+  const raw = Storage.get<Record<string, number>>(QD_MISS_KEY)
+  const hit = raw && typeof raw === "object" ? Number(raw[key]) : 0
+  return hit > 0 ? hit : 0
+}
+
+function rememberQdMiss(key: string): void {
+  const raw = Storage.get<Record<string, number>>(QD_MISS_KEY)
+  const all: Record<string, number> = raw && typeof raw === "object" ? { ...raw } : {}
+  all[key] = Date.now()
+  const keys = Object.keys(all)
+  for (let n = 0; n < keys.length - 500; n++) delete all[keys[n]]
+  Storage.set(QD_MISS_KEY, all)
+}
+
+/** 在起点移动站搜一本书的封面：书名全等 + 作者对上才认；页面没打开不记 miss，下次还能试 */
+async function searchQdCover(title: string, author: string): Promise<boolean> {
+  const key = titleKeyOf(title)
+  if (!key) return false
+  return await serial(async () => {
+    if (qdCoverOf(title, author)) return true
+    const v = await getEngine()
+    const url = "https://m.qidian.com/so/" + encodeURIComponent(flat(title)) + ".html"
+    try {
+      await v.loadURL(url)
+    } catch (e) {}
+    // 等结果列表出现，最多约 8 秒；串行队列里排着，别让一次搜索堵住取章太久
+    let rows: { bid: string; title: string; text: string }[] = []
+    const deadline = Date.now() + 8000
+    while (Date.now() < deadline) {
+      await sleep(700)
+      const raw = await withTimeout(
+        jsStr(
+          v,
+          "var out=[];var seen={};" +
+            "document.querySelectorAll('a[href*=\"/book/\"]').forEach(function(a){" +
+            "var m=/\\/book\\/(\\d+)/.exec(a.getAttribute('href')||'');if(!m)return;" +
+            "var img=a.querySelector('img');" +
+            "var t=((img&&img.getAttribute('alt'))||a.innerText||'').replace(/\\s+/g,' ').trim();" +
+            "var box=a.closest('li')||a.parentElement;" +
+            "var text=box?(box.innerText||'').replace(/\\s+/g,' ').trim():'';" +
+            "if(seen[m[1]]){var old=out[seen[m[1]]-1];if(t&&!old.title)old.title=t;" +
+            "if(text.length>old.text.length)old.text=text;return;}" +
+            "seen[m[1]]=out.length+1;out.push({bid:m[1],title:t,text:text.slice(0,300)});});" +
+            "return JSON.stringify(out.slice(0,30));"
+        ),
+        3000,
+        ""
+      )
+      try {
+        rows = JSON.parse(raw || "[]")
+      } catch (e) {
+        rows = []
+      }
+      if (rows.length > 0) break
+    }
+    if (rows.length === 0) return false
+    const wantAuthor = isBadAuthor(author) ? "" : flat(author)
+    const exact = rows.filter(r => titleKeyOf(r.title) === key)
+    let hit: { bid: string; title: string; text: string } | null = null
+    if (wantAuthor) {
+      for (let i = 0; i < exact.length; i++) {
+        if (exact[i].text.indexOf(wantAuthor) >= 0) hit = exact[i]
+      }
+    } else if (exact.length === 1) {
+      hit = exact[0]
+    }
+    if (!hit) {
+      rememberQdMiss(key)
+      return false
+    }
+    rememberQdCovers([
+      {
+        title: flat(title),
+        author: wantAuthor,
+        cover: "https://bookcover.yuewen.com/qdbimg/349573/" + hit.bid + "/180",
+      },
+    ])
+    return true
+  })
+}
+
+/**
+ * 给一批书补起点封面（主页传当前书 + 收藏列表）：索引里已有、近期搜不到、
+ * 本次运行试过的都跳过；其余排队逐本搜，间隔 1.2 秒，不抢取章的串行队列太久。
+ */
+function ensureQdCovers(books: { title: string; author?: string }[]): void {
+  const todo: { title: string; author: string }[] = []
+  for (let i = 0; i < books.length && todo.length < 12; i++) {
+    const title = flat(books[i].title || "")
+    const author = flat(books[i].author || "")
+    const key = titleKeyOf(title)
+    if (!key || qdSearchTried[key]) continue
+    if (qdCoverOf(title, author)) continue
+    if (Date.now() - qdMissAt(key) < QD_MISS_TTL) continue
+    qdSearchTried[key] = true
+    todo.push({ title, author })
+  }
+  if (todo.length === 0) return
+  qdSearchChain = qdSearchChain.then(async () => {
+    for (let i = 0; i < todo.length; i++) {
+      try {
+        await searchQdCover(todo[i].title, todo[i].author)
+      } catch (e) {}
+      if (i + 1 < todo.length) await sleep(1200)
+    }
+  })
 }
 
 /* ----------------------------- 站内搜索 ----------------------------- */
@@ -3555,15 +3682,15 @@ function onAmbientCoverChange(fn: () => void): () => void {
   return AMBIENT_CH.on(fn)
 }
 
-/** 封面选址：有正经图就用它；没有、或只是站点那张灰占位图，才退到起点榜的同名封面。
- *  列表、主页背景、详情页三处以前各写了一遍这个判断。 */
+/** 封面选址：作者核对一致的起点封面（高清）优先，101 的小图退为兜底。
+ *  alt 必须来自 qdCoverOf（已做作者校验），别把没核对过的地址传进来。 */
 function pickCoverUrl(direct: string, alt: string): string {
-  return direct && !(alt && coverKindOf(direct) === "bad") ? direct : alt || direct
+  return alt || direct
 }
 
 /** 某本书该用的背景封面：和主页同一套判断（站点没封面 / 封面是占位图时，退到起点榜的同名封面） */
 function bgCoverFor(bookId: string, title: string, author: string, cover?: string): string {
-  return pickCoverUrl(abs(cover || coverOf(bookId) || ""), qdCoverOf(title || "", author || ""))
+  return qdCoverSized(pickCoverUrl(abs(cover || coverOf(bookId) || ""), qdCoverOf(title || "", author || "")), 96)
 }
 
 let AMBIENT_TIMER: any = null
@@ -3691,11 +3818,14 @@ function PageBackground({ veil }: { veil?: any }) {
     const offLib = onLibraryChanged(sync)
     // 主页左右滑换了一本，其它页跟着换
     const offCur = onHomeCurChange(sync)
+    // 主动搜到起点封面后，背景也换成同一本的高清图
+    const offQd = QD_COVER_CH.on(sync)
     return () => {
       alive = false
       offAmbient()
       offLib()
       offCur()
+      offQd()
     }
   }, [])
   return (
@@ -4017,11 +4147,26 @@ function Cover({
   const initial = chars.length > 0 ? chars[0] : "书"
   const fontSize = Math.max(13, Math.round(width * (width < 70 ? 0.44 : 0.36)))
   const direct = (url || "").trim()
-  // 起点榜里顺手记下的同名书封面（没有就是空串）
+  // 起点同名书封面（作者已核对；没有就是空串）
   const alt = qdCoverOf(title, author)
-  const [link, setLink] = useState<string>(direct || alt)
+  // 候选链：起点高清规格 → 起点 300 → 101 原图，逐个试，下到哪张用哪张
+  const candidates: string[] = []
+  const pushCand = (u: string) => {
+    if (u && candidates.indexOf(u) < 0) candidates.push(u)
+  }
+  if (alt) pushCand(qdCoverSized(alt, width))
+  if (alt && width >= 120) pushCand(qdCoverSized(alt, 96))
+  pushCand(qdCoverSized(direct, width))
+  const firstCached = (): any => {
+    for (let i = 0; i < candidates.length; i++) {
+      const hit = coverImageCached(candidates[i])
+      if (hit) return hit
+    }
+    return null
+  }
+  const [link, setLink] = useState<string>(candidates[0] || "")
   // 内存位图：任何地方显示过一次封面，这里就有；主页切书直接用，不用再下载、也不会先露文字封面
-  const [bm, setBm] = useState<any>(bitmap || coverImageCached(direct || alt) || null)
+  const [bm, setBm] = useState<any>(bitmap || firstCached())
   // "ok" = 真封面，"bad" = 站点占位图，"" = 还没验过
   const [kind, setKind] = useState<string>(link ? coverKindOf(link) : "")
   const [broken, setBroken] = useState<boolean>(false)
@@ -4031,40 +4176,50 @@ function Cover({
   useEffect(() => {
     // 位图已经下好：不用再验图、也不用再挑起点封面
     if (bitmap) return
-    // 自己没有封面、或者自己那张只是站点的灰色占位图 → 换用起点那张同名封面
-    const own = pickCoverUrl(direct, alt)
     setBroken(false)
-    setLink(own)
-    setBm(coverImageCached(own))
-    if (!own) {
+    setImgFailed(false)
+    if (candidates.length === 0) {
+      setLink("")
+      setBm(null)
       setKind("")
       return
     }
-    const known = coverKindOf(own)
-    if (known === "bad") {
-      setKind("bad")
-      return
-    }
     let alive = true
-    setKind(known || "")
-    setImgFailed(false)
-    // 下成位图存进内存（= 收藏夹看过的封面，主页切书时就是现成的一张）
-    loadCoverImage(own).then((img: any) => {
+    // 沿候选链逐个下成位图：高清下不来退 300，再退 101 原图，全挂才露文字封面
+    const tryAt = (at: number) => {
       if (!alive) return
-      if (img) {
-        setBm(img)
+      if (at >= candidates.length) {
+        setKind("bad")
+        setImgFailed(true)
+        return
+      }
+      const u = candidates[at]
+      if (coverKindOf(u) === "bad") {
+        tryAt(at + 1)
+        return
+      }
+      setLink(u)
+      const cached = coverImageCached(u)
+      if (cached) {
+        setBm(cached)
         setKind("ok")
         return
       }
-      // 真下不来（网络/防盗链）才退回系统图片加载，露出与否看落盘的结论
-      const k = coverKindOf(own)
-      setKind(k)
-      if (k !== "ok") setImgFailed(true)
-    })
+      loadCoverImage(u).then((img: any) => {
+        if (!alive) return
+        if (img) {
+          setBm(img)
+          setKind("ok")
+          return
+        }
+        tryAt(at + 1)
+      })
+    }
+    tryAt(0)
     return () => {
       alive = false
     }
-  }, [direct, alt])
+  }, [direct, alt, width])
 
   const pic = bitmap || bm
   // 图片先照常异步加载（opacity 0 藏着），验明是真封面再露出来：
@@ -9603,9 +9758,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.11"
+    return v ? String(v) : "4.12"
   } catch (e) {
-    return "4.11"
+    return "4.12"
   }
 })()
 
@@ -10357,12 +10512,12 @@ function SettingsScreen() {
 
 const HOME_WEEK = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
 
-/* 主页封面的量：156×225。只有一张，不再有间距/环。
-   原先照 Apple Books 给 216×312，但 101 的封面本身是小图（一两百像素宽），
-   在 3 倍屏上拉伸三四倍必然糊；缩到 156 宽，面积小一半，糊感弱很多，
-   再靠下面的阴影 + 描边 + 背景纱加重把封面从模糊背景里浮出来。 */
-const CARD_W = 156
-const CARD_H = 225
+/* 主页封面的量：172×248。只有一张，不再有间距/环。
+   原先照 Apple Books 给 216×312，但 101 的封面本身是小图，拉伸必然糊；
+   现在优先用起点 600 规格高清封面（172pt 在 3 倍屏上要 516 像素，600 喂得饱），
+   没补到起点封面的书仍是 101 小图，172 宽也不至于糊得太厉害。 */
+const CARD_W = 172
+const CARD_H = 248
 
 /** 连续阅读天数：今天还没读就从昨天往前数 */
 function readStreakDays(): number {
@@ -10467,7 +10622,7 @@ function homeBookNow(): HomeBook {
   // 背景要用「屏幕上真正显示出来的那张封面」：站点没给封面时，Cover 会去起点榜的同名索引里取，
   // 这里必须走同一套判断，否则背景拿到的是空串（背景一片白就是这个）
   const qdAlt = qdCoverOf(bookTitle, author)
-  const bgCover = pickCoverUrl(cover, qdAlt)
+  const bgCover = qdCoverSized(pickCoverUrl(cover, qdAlt), 96)
   return { bookId, bookTitle, author, cover, chapterUrl, chapterTitle, startY, bgCover }
 }
 
@@ -10496,7 +10651,7 @@ function homeSlideList(): HomeBook[] {
       chapterUrl: rec ? rec.chapterUrl || "" : "",
       chapterTitle: rec ? rec.chapterTitle || "" : "",
       startY: rec ? Math.max(0, Math.round(Number(rec.y) || 0)) : 0,
-      bgCover: pickCoverUrl(cover, qdAlt),
+      bgCover: qdCoverSized(pickCoverUrl(cover, qdAlt), 96),
     })
   }
   return out
@@ -10649,7 +10804,12 @@ function HomeCover(props: {
       inRef.current = setTimeout(() => {
         inRef.current = null
         if (gen !== genRef.current) return
-        const u = items[target] ? items[target].cover : ""
+        const u = items[target]
+          ? qdCoverSized(
+              pickCoverUrl(items[target].cover, qdCoverOf(items[target].bookTitle, items[target].author)),
+              props.cardWidth
+            )
+          : ""
         // 这一小段本来就看不见，顺手等图：在"不可见"里等，一分钱视觉代价都没有
         if (u && !coverImageCached(u)) {
           let settled = false
@@ -11015,6 +11175,23 @@ function HomeScreen() {
   useEffect(() => {
     notifyHomeCur()
   }, [curId])
+
+  // 索引里没有的收藏书，后台去起点搜封面补上（当前书排第一）；搜到后刷新轮播换上高清图
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const books = [{ title: bookTitle, author: author }]
+      for (let i = 0; i < ring.length; i++) books.push({ title: ring[i].bookTitle, author: ring[i].author })
+      ensureQdCovers(books)
+    }, 2500)
+    return () => clearTimeout(timer)
+  }, [curId, slides])
+
+  useEffect(() => {
+    return QD_COVER_CH.on(() => {
+      setSlides(homeSlideList())
+      bumpTick()
+    })
+  }, [])
 
   // 章节索引加载完（或换到另一本）时，进度条沿缓动从当前长度填到新长度；
   // 章节还没读到（total 为 0）时先保持原样，避免先漏空再重填
