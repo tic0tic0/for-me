@@ -1,0 +1,40 @@
+{
+  "name": "阅读",
+  "entry": "index.tsx",
+  "version": "3.99",
+  "icon": "text.book.closed.fill",
+  "iconImage": null,
+  "color": "rgba(47, 107, 216,1)",
+  "description": "小鱼自用阅读器：101kks.com 榜单 / 收藏 / 目录 / 全屏沉浸正文，全站繁转简，统一色即时生效",
+  "localizedNames": {
+    "zh": "阅读",
+    "en": "Reader",
+    "ja": "",
+    "it": "",
+    "fr": "",
+    "es": "",
+    "ru": "",
+    "de": "",
+    "pt": ""
+  },
+  "localizedDescriptions": {
+    "zh": "小鱼自用阅读器：101kks.com 榜单（无限下拉，搜索钮弹出搜索页）/ 收藏与最近阅读（左滑删除，卡片与首页同版式）/ 目录 / 正文（独立整屏 WebView：两端对齐、行距、段首缩进，章末上拉进入下一章、章首下拉返回上一章）；全站繁转简，统一色即时生效，阅读背景取色自定义，阅读统计与备份数据可导出导入",
+    "en": "Xiaoyu personal reader for 101kks.com",
+    "ja": "",
+    "it": "",
+    "fr": "",
+    "es": "",
+    "ru": "",
+    "de": "",
+    "pt": ""
+  },
+  "author": {
+    "name": "小鱼",
+    "email": ""
+  },
+  "contributors": [],
+  "permissions": [],
+  "intentInputTypes": [],
+  "remoteResource": null,
+  "runInApp": false
+}
