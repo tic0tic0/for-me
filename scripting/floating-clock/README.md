@@ -11,7 +11,7 @@
 
 ## 安装
 
-把 `floating-clock-1.2.scripting` 导入 Scripting，或在 Scripting 里添加远程来源（分支链接，不要用永久链接）：
+把 `floating-clock-1.3.scripting` 导入 Scripting，或在 Scripting 里添加远程来源（分支链接，不要用永久链接）：
 
 https://github.com/tic0tic0/for-me/tree/main/scripting/floating-clock
 

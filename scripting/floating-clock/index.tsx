@@ -1,10 +1,12 @@
 /**
- * 悬浮时钟 · Scripting 脚本 v1.2
+ * 悬浮时钟 · Scripting 脚本 v1.3
  * ---------------------------------------------------------------
  * 给凌晨抢美团券用的悬浮时钟，只显示时间，不做倒计时。
  *
- *  · 悬浮窗：Scripting 的 PiP 视图修饰符把界面渲染进系统画中画窗口，
- *    切到美团也能悬在上面。样式照原「悬浮时钟」App：深灰蓝圆角窗，
+ *  · 悬浮窗：Scripting 3.2.2 的自定义界面画中画实测不工作，
+ *    改走视频画中画：开启时把接下来几分钟的时钟画面逐帧生成
+ *    MP4，再用 VideoPictureInPictureController 悬到美团上面，
+ *    播放位置与校准时间对齐。样式照原「悬浮时钟」App：深灰蓝圆角窗，
  *    左上延迟、右上时间源名，中间大字时间到十分之一秒（十分位橙红），
  *    左下 60Hz，右下是校准偏移（Scripting 拿不到系统流量计数，
  *    原样式的上下行网速测不到真值，所以换成抢券更关心的校准偏移）。
@@ -31,6 +33,7 @@ import {
   Navigation,
   NavigationLink,
   NavigationStack,
+  AVPlayerView,
   ProgressView,
   Rectangle,
   RoundedRectangle,
@@ -56,6 +59,12 @@ declare const UIGlass: any
 declare const Storage: any
 declare const Dialog: any
 declare const HapticFeedback: any
+declare const AVPlayer: any
+declare const VideoPictureInPictureController: any
+declare const SharedAudioSession: any
+declare const AVAssetWriter: any
+declare const AVAssetWriterInput: any
+declare const MediaTime: any
 
 /* ==========================================================================
  * 一、设计令牌（照截图：浅蓝紫柔和渐变底 + 玻璃卡 + 选中浅蓝描边）
@@ -618,12 +627,14 @@ function ClockFace({
   latencyMs,
   sourceName,
   calibMs,
+  screenshotRef,
 }: {
   width: number
   ts: number
   latencyMs: number
   sourceName: string
   calibMs: number
+  screenshotRef?: any
 }) {
   const time = splitTime(ts)
   const mainFont = Math.max(20, width * 0.155)
@@ -634,6 +645,7 @@ function ClockFace({
       frame={{ width: width, height: width * 0.46 }}
       background={PIP_BG}
       clipShape={rect(Math.max(14, width * 0.055))}
+      screenshotRef={screenshotRef}
     >
       <VStack spacing={0} padding={pad} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
         <HStack alignment="center">
@@ -706,61 +718,127 @@ function ClockFace({
 const PIP_STATE = { status: "未开启" }
 
 /**
- * PiP 内容视图。官方要求：副作用等 onPipStart 再启动，onPipStop 清理；
- * PiP 专用回调只能写在这个视图上。
+ * 视频悬浮窗宿主。
+ * Scripting 3.2.2 的自定义界面 PiP 修饰符真机实测不工作（官方示例也弹不出），
+ * 改走 3.2.2 新增的视频 PiP：开启时把接下来几分钟的时钟画面逐帧截图、
+ * 用 AVAssetWriter 编成 MP4，再对齐校准时间播放并请求系统画中画。
+ * 延迟/校准值是生成那一刻的，生成后不再刷新。
  */
-function PipView({ onLatency }: { onLatency: (ms: number) => void }) {
-  const [started, setStarted] = useState<boolean>(false)
-  // 照官方示例用屏幕宽做画布，系统负责把画面缩放到悬浮窗大小
-  const renderWidth = Device.screen.width
-  const ts = useTenthTick(started)
-  const latencyRef = useRef<number>(LIVE.latencyMs)
-  const [latencyMs, setLatencyMs] = useState<number>(LIVE.latencyMs)
+const VIDEO_SECONDS = 240
+const VIDEO_FPS = 10
+const VIDEO_PATH = "/tmp/floating-clock.mp4"
 
-  // 悬浮期间每 20 秒悄悄复测一次延迟，左上角数字保持新鲜
-  useEffect(() => {
-    if (!started) return
-    let alive = true
-    const timer = setInterval(() => {
-      const target = CURRENT_TARGET.current
-      if (!target) return
-      measureLatency(target).then(ms => {
-        if (!alive || ms === null) return
-        latencyRef.current = ms
-        LIVE.latencyMs = ms
-        setLatencyMs(ms)
-        onLatency(ms)
-      })
-    }, 20000)
-    return () => {
-      alive = false
-      clearInterval(timer)
+const PIP_HOST: {
+  player: any
+  pip: any
+  captureFrame: ((ts: number) => Promise<any>) | null
+  generating: boolean
+} = { player: null, pip: null, captureFrame: null, generating: false }
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function generateClockVideo(startTs: number): Promise<string> {
+  const capture = PIP_HOST.captureFrame
+  if (!capture) throw new Error("帧生成器未就绪")
+  const first = await capture(startTs)
+  if (!first) throw new Error("截图失败")
+  const width = Math.round(first.width) - (Math.round(first.width) % 2)
+  const height = Math.round(first.height) - (Math.round(first.height) % 2)
+  const writer = new AVAssetWriter(VIDEO_PATH, "mp4")
+  const videoInput = AVAssetWriterInput.video({
+    width: width,
+    height: height,
+    codec: "h264",
+    frameRate: VIDEO_FPS,
+    bitRate: 1200000,
+  })
+  const audioInput = AVAssetWriterInput.audio({ sampleRate: 44100, channels: 1, codec: "aac" })
+  writer.add(videoInput)
+  writer.add(audioInput)
+  writer.startWriting()
+  writer.startSession(MediaTime.zero())
+  const totalFrames = VIDEO_SECONDS * VIDEO_FPS
+  for (let i = 0; i < totalFrames; i++) {
+    const image = i === 0 ? first : await capture(startTs + i * (1000 / VIDEO_FPS))
+    if (!image) throw new Error("截图失败（第 " + i + " 帧）")
+    const time = MediaTime.make({ value: i, timescale: VIDEO_FPS })
+    while (!videoInput.appendVideoFrame(image, time)) {
+      await videoInput.whenReady()
     }
-  }, [started])
+    if (i % 50 === 0) {
+      PIP_STATE.status = "生成视频 " + Math.round((i / totalFrames) * 100) + "%"
+    }
+  }
+  // 静音音轨：系统画中画对带音轨的视频更友好
+  const silence = new Float32Array(44100)
+  for (let sec = 0; sec < VIDEO_SECONDS; sec++) {
+    const time = MediaTime.make({ value: sec * 44100, timescale: 44100 })
+    while (!audioInput.appendPCMSamples(silence, 44100, 1, time)) {
+      await audioInput.whenReady()
+    }
+  }
+  videoInput.markAsFinished()
+  audioInput.markAsFinished()
+  await writer.finishWriting()
+  return VIDEO_PATH
+}
+
+function VideoPipHost() {
+  const pipStatus = useObservable<any>()
+  const [loaded, setLoaded] = useState<boolean>(false)
+  const [forgeTs, setForgeTs] = useState<number>(nowCalibrated())
+  const shotRef = useRef<any>(null)
+  const forgeWidth = Device.screen.width - 32
+
+  if (!PIP_HOST.player) PIP_HOST.player = new AVPlayer()
+  if (!PIP_HOST.pip) PIP_HOST.pip = new VideoPictureInPictureController()
+  const player = PIP_HOST.player
+  const pip = PIP_HOST.pip
+
+  useEffect(() => {
+    pip.onStateChanged = (state: string) => {
+      if (state === "failedToStart") {
+        PIP_STATE.status = "启动失败：" + String(pip.lastError ?? state)
+      } else if (state === "didStart") {
+        PIP_STATE.status = "已启动"
+      } else if (state === "didStop") {
+        PIP_STATE.status = "已停止"
+      }
+    }
+    PIP_HOST.captureFrame = async (ts: number) => {
+      setForgeTs(ts)
+      await sleep(2)
+      return shotRef.current ? shotRef.current.screenshot() : null
+    }
+    ;(PIP_HOST as any).setLoaded = setLoaded
+    return () => {
+      PIP_HOST.captureFrame = null
+    }
+  }, [])
 
   return (
-    <HStack
-      frame={{ width: renderWidth, height: renderWidth * 0.46 }}
-      background={PIP_BG}
-      onPipStart={() => {
-        PIP_STATE.status = "已启动"
-        setStarted(true)
-      }}
-      onPipStop={() => {
-        PIP_STATE.status = "已停止"
-        setStarted(false)
-      }}
-      pipHideOnForeground={false}
-      pipShowOnBackground={true}
-    >
+    <ZStack frame={{ width: forgeWidth, height: forgeWidth * 0.46 }}>
+      {/* 帧生成器：被预览盖住，生成视频时逐帧截图它 */}
       <ClockFace
-        width={renderWidth}
-        ts={ts}
-        latencyMs={latencyMs}
+        width={forgeWidth}
+        ts={forgeTs}
+        latencyMs={LIVE.latencyMs}
         sourceName={LIVE.sourceName}
         calibMs={LIVE.calibMs}
+        screenshotRef={shotRef}
       />
-    </HStack>
+      {loaded ? (
+        <AVPlayerView
+          player={player}
+          pipStatus={pipStatus}
+          renderingMode="layer"
+          pictureInPictureController={pip}
+          frame={{ width: forgeWidth, height: forgeWidth * 0.46 }}
+        />
+      ) : null}
+    </ZStack>
   )
 }
 
@@ -964,31 +1042,17 @@ function PipStatusText() {
 
 function HomeScreen({
   ctx,
-  pipPresented,
   togglePip,
   syncAndMeasure,
   busyAll,
 }: {
   ctx: Ctx
-  pipPresented: any
   togglePip: () => Promise<boolean>
   syncAndMeasure: () => void
   busyAll: boolean
 }) {
   const syncRecord = ctx.prefs.syncs[ctx.source.id]
   const latency = ctx.prefs.latencies[ctx.target.id]
-  // PiP 内容元素必须稳定：主页任何重渲染都不能换掉它，
-  // 否则系统刚要呈现悬浮窗就被新内容顶掉，看起来就是「点了没反应」
-  const recordLatencyRef = useRef(ctx.recordLatency)
-  recordLatencyRef.current = ctx.recordLatency
-  const pipContent = useMemo(
-    () => <PipView onLatency={(ms: number) => recordLatencyRef.current(ms)} />,
-    []
-  )
-  const pipProp = {
-    isPresented: pipPresented,
-    content: pipContent,
-  }
 
   return (
     <List
@@ -1004,7 +1068,6 @@ function HomeScreen({
           </Button>
         ),
       }}
-      pip={pipProp}
       background={PAGE_BG}
     >
       <VStack
@@ -1015,7 +1078,10 @@ function HomeScreen({
         listRowSeparator="hidden"
         listRowBackground={<Rectangle fill="clear" />}
       >
-          <ClockPreview ctx={ctx} />
+          <ZStack>
+            <VideoPipHost />
+            <ClockPreview ctx={ctx} />
+          </ZStack>
 
           <PipToggleButton togglePip={togglePip} />
           <PipStatusText />
@@ -1115,7 +1181,7 @@ function HomeScreen({
           <SyncStatusBar def={ctx.source} synced={ctx.synced} />
 
           <Text font="footnote" foregroundStyle="secondaryLabel" frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            {"开启悬浮窗后直接切到美团，时钟会悬在页面上，可拖动位置、双指捏合缩放。手动微调当前 " +
+            {"点开启后会先生成接下来 4 分钟的时钟视频（几秒钟），生成完自动弹出悬浮窗，再切到美团即可，可拖动、双指捏合缩放。视频播完（4 分钟）后重新点开启。手动微调当前 " +
               fmtOffsetMs(ctx.prefs.manualMs) +
               "，在「时间源」页里调整。"}
           </Text>
@@ -1460,7 +1526,7 @@ function LatencyScreen({ ctx }: { ctx: Ctx }) {
             </Text>
           ) : null}
           <Text font="footnote" foregroundStyle="secondaryLabel" frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            延迟为 TCP 连接耗时（DNS 地址连 53 端口，其余连 443 端口），连测 3 次取中位数；悬浮窗左上角显示选中地址的延迟，悬浮期间每 20 秒自动复测。
+            延迟为 TCP 连接耗时（DNS 地址连 53 端口，其余连 443 端口），连测 3 次取中位数；悬浮窗左上角显示生成视频那一刻选中地址的延迟。
           </Text>
         </VStack>
       </ScrollView>
@@ -1479,7 +1545,6 @@ function App() {
   const [busyAll, setBusyAll] = useState<boolean>(false)
   const [message, setMessage] = useState<string>("")
   const pipOnRef = useRef<boolean>(false)
-  const pipPresented = useObservable(false)
   const prefsRef = useRef<Prefs>(prefs)
   prefsRef.current = prefs
 
@@ -1566,18 +1631,50 @@ function App() {
   const togglePip = async (): Promise<boolean> => {
     if (pipOnRef.current) {
       pipOnRef.current = false
-      pipPresented.setValue(false)
+      try {
+        PIP_HOST.pip?.stop()
+        PIP_HOST.player?.pause()
+      } catch (e) {}
       PIP_STATE.status = "已关闭"
       return false
     }
-    // 先立刻呈现悬浮窗（贴近官方示例的同步 toggle），校准在后台刷新
-    pipOnRef.current = true
-    PIP_STATE.status = "启动中…"
-    pipPresented.setValue(true)
+    if (PIP_HOST.generating) return false
+    // 先校准再生成，帧里的时间才是准的
     if (source.id !== "device" && (!record || Date.now() - record.at > 10 * 60 * 1000)) {
-      void runSync(source)
+      PIP_STATE.status = "同步时间中…"
+      await runSync(source)
     }
-    return true
+    PIP_HOST.generating = true
+    try {
+      await SharedAudioSession.setCategory("playback", ["mixWithOthers"])
+      await SharedAudioSession.setActive(true)
+      // 视频从 15 秒后的整十分之一秒开始，生成耗时再长也能靠 seek 对齐
+      const startTs = Math.ceil((nowCalibrated() + 15000) / 100) * 100
+      PIP_STATE.status = "生成视频 0%"
+      const path = await generateClockVideo(startTs)
+      const player = PIP_HOST.player
+      const pip = PIP_HOST.pip
+      if (!player.setSource(path)) throw new Error("视频加载失败")
+      ;(PIP_HOST as any).setLoaded?.(true)
+      player.volume = 0
+      // 对齐：播放位置 = 校准现在 − 视频起始时刻
+      player.currentTime = Math.max(0, (nowCalibrated() - startTs) / 1000)
+      player.play()
+      PIP_STATE.status = "启动中…"
+      // 等系统认为可以 PiP 再请求，最多等 3 秒
+      for (let i = 0; i < 30 && !pip.isPossible; i++) await sleep(100)
+      if (!pip.start()) {
+        PIP_STATE.status = "启动失败：" + String(pip.lastError ?? "系统未接住")
+        return false
+      }
+      pipOnRef.current = true
+      return true
+    } catch (error) {
+      PIP_STATE.status = "出错：" + String(error)
+      return false
+    } finally {
+      PIP_HOST.generating = false
+    }
   }
 
   const ctx: Ctx = {
@@ -1720,7 +1817,6 @@ function App() {
     <NavigationStack>
       <HomeScreen
         ctx={ctx}
-        pipPresented={pipPresented}
         togglePip={togglePip}
         syncAndMeasure={syncAndMeasure}
         busyAll={busyAll}
