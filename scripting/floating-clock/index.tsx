@@ -1,5 +1,5 @@
 /**
- * 悬浮时钟 · Scripting 脚本 v1.1
+ * 悬浮时钟 · Scripting 脚本 v1.2
  * ---------------------------------------------------------------
  * 给凌晨抢美团券用的悬浮时钟，只显示时间，不做倒计时。
  *
@@ -27,6 +27,7 @@ import {
   Device,
   HStack,
   Image,
+  List,
   Navigation,
   NavigationLink,
   NavigationStack,
@@ -710,9 +711,8 @@ const PIP_STATE = { status: "未开启" }
  */
 function PipView({ onLatency }: { onLatency: (ms: number) => void }) {
   const [started, setStarted] = useState<boolean>(false)
-  // 固定设计画布，系统负责把画面缩放到悬浮窗大小；
-  // 不要用 onPipRenderSizeChanged 回写 frame，容易和系统互相追赶
-  const renderWidth = 360
+  // 照官方示例用屏幕宽做画布，系统负责把画面缩放到悬浮窗大小
+  const renderWidth = Device.screen.width
   const ts = useTenthTick(started)
   const latencyRef = useRef<number>(LIVE.latencyMs)
   const [latencyMs, setLatencyMs] = useState<number>(LIVE.latencyMs)
@@ -739,7 +739,7 @@ function PipView({ onLatency }: { onLatency: (ms: number) => void }) {
   }, [started])
 
   return (
-    <ZStack
+    <HStack
       frame={{ width: renderWidth, height: renderWidth * 0.46 }}
       background={PIP_BG}
       onPipStart={() => {
@@ -751,6 +751,7 @@ function PipView({ onLatency }: { onLatency: (ms: number) => void }) {
         setStarted(false)
       }}
       pipHideOnForeground={false}
+      pipShowOnBackground={true}
     >
       <ClockFace
         width={renderWidth}
@@ -759,7 +760,7 @@ function PipView({ onLatency }: { onLatency: (ms: number) => void }) {
         sourceName={LIVE.sourceName}
         calibMs={LIVE.calibMs}
       />
-    </ZStack>
+    </HStack>
   )
 }
 
@@ -956,7 +957,7 @@ function PipStatusText() {
       foregroundStyle="tertiaryLabel"
       frame={{ maxWidth: "infinity", alignment: "center" }}
     >
-      {"悬浮窗状态：" + status}
+      {"悬浮窗状态：" + status + " · 环境 " + String((Script as any).env || "?")}
     </Text>
   )
 }
@@ -984,18 +985,14 @@ function HomeScreen({
     () => <PipView onLatency={(ms: number) => recordLatencyRef.current(ms)} />,
     []
   )
-  const pipProp = useMemo(
-    () => ({
-      isPresented: pipPresented,
-      maximumUpdatesPerSecond: 60,
-      content: pipContent,
-    }),
-    [pipPresented, pipContent]
-  )
+  const pipProp = {
+    isPresented: pipPresented,
+    content: pipContent,
+  }
 
   return (
-    <ZStack
-      frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+    <List
+      listStyle="plain"
       navigationTitle="悬浮时钟"
       navigationBarTitleDisplayMode="inline"
       toolbar={{
@@ -1008,10 +1005,16 @@ function HomeScreen({
         ),
       }}
       pip={pipProp}
+      background={PAGE_BG}
     >
-      <PageBackground />
-      <ScrollView>
-        <VStack spacing={16} padding={{ horizontal: 16, top: 8, bottom: 36 }} frame={{ maxWidth: "infinity" }}>
+      <VStack
+        spacing={16}
+        padding={{ horizontal: 16, top: 8, bottom: 36 }}
+        frame={{ maxWidth: "infinity" }}
+        listRowInsets={0}
+        listRowSeparator="hidden"
+        listRowBackground={<Rectangle fill="clear" />}
+      >
           <ClockPreview ctx={ctx} />
 
           <PipToggleButton togglePip={togglePip} />
@@ -1116,9 +1119,8 @@ function HomeScreen({
               fmtOffsetMs(ctx.prefs.manualMs) +
               "，在「时间源」页里调整。"}
           </Text>
-        </VStack>
-      </ScrollView>
-    </ZStack>
+      </VStack>
+    </List>
   )
 }
 
@@ -1568,20 +1570,13 @@ function App() {
       PIP_STATE.status = "已关闭"
       return false
     }
-    // 从没同步过就先校准再开窗；同步过则立刻开窗，校准在后台刷新
-    if (source.id !== "device" && !prefsRef.current.syncs[source.id]) {
-      setBusyAll(true)
-      try {
-        await runSync(source)
-      } finally {
-        setBusyAll(false)
-      }
-    } else if (record && Date.now() - record.at > 10 * 60 * 1000) {
-      void runSync(source)
-    }
+    // 先立刻呈现悬浮窗（贴近官方示例的同步 toggle），校准在后台刷新
     pipOnRef.current = true
     PIP_STATE.status = "启动中…"
     pipPresented.setValue(true)
+    if (source.id !== "device" && (!record || Date.now() - record.at > 10 * 60 * 1000)) {
+      void runSync(source)
+    }
     return true
   }
 
