@@ -1504,7 +1504,7 @@ async function getRank(type: string, cat: number, status: number, page: number):
     const raw = await jsStr(v, JS_RANK)
     const data = JSON.parse(raw) as RankData
     const list: RankItem[] = []
-    const metas: { id: string; intro: string; status: string; cover: string; cat: string }[] = []
+    const metas: { id: string; intro: string; status: string; cover: string; cat: string; title: string; author: string }[] = []
     for (let i = 0; i < data.items.length; i++) {
       const it = data.items[i]
       // 状态只留状态词：榜单卡片按「作者 · 状态」显示，不把分类混进去
@@ -1515,7 +1515,15 @@ async function getRank(type: string, cat: number, status: number, page: number):
       const ct = toHans(it.cat || "") || metaOf(it.id).cat || (cat > 0 ? nameOfCatIn(type, cat) : "")
       // 顺手把简介 / 连载状态 / 分类存进卡片缓存，书架卡片靠它显示（一页只写一次 Storage）
       const intro = toHans(it.intro)
-      metas.push({ id: it.id, intro: intro, status: st, cover: it.cover || "", cat: ct })
+      metas.push({
+        id: it.id,
+        intro: intro,
+        status: st,
+        cover: it.cover || "",
+        cat: ct,
+        title: toHans(it.title),
+        author: toHans(it.author),
+      })
       list.push({
         id: it.id,
         title: toHans(it.title),
@@ -1701,7 +1709,7 @@ async function getBook(bookId: string): Promise<BookData> {
       chapters: chapters,
       tags: d.tags.map(t => toHans(t)),
     }
-    cacheMeta(res.id, res.intro, res.status, res.cover, res.cat)
+    cacheMeta(res.id, res.intro, res.status, res.cover, res.cat, res.title, res.author)
     storePut(key, res)
     diskWrite(DISK_BOOK_INDEX, DISK_BOOK_PREFIX, bookId, res, DISK_KEEP_BOOK, DISK_MAX_BOOK)
     return res
@@ -1989,15 +1997,49 @@ function shortSpanText(sec: number): string {
   return "不到 1 分钟"
 }
 
-/** bookId → 书名：收藏、最近阅读里有就直接用 */
-function localBookTitles(): Record<string, string> {
-  const map: Record<string, string> = {}
+/**
+ * bookId → 书名 / 作者 / 封面（阅读统计「阅读最久」榜用）。
+ * 以前书名取收藏/最近、封面取另一份缓存，两边不是同一份记录，拼出来就会对不上；
+ * 现在按同一个 bookId 统一取：优先用卡片缓存里成对存下的书名+封面（同一次抓取），
+ * 缺的字段再用收藏 / 最近 / 作者缓存补，补也只补空缺，不覆盖已有的一对。
+ */
+type LocalBookInfo = { title: string; author: string; cover: string }
+function localBookInfo(): Record<string, LocalBookInfo> {
+  const map: Record<string, LocalBookInfo> = {}
+  const ensure = (id: string): LocalBookInfo => {
+    if (!map[id]) map[id] = { title: "", author: "", cover: "" }
+    return map[id]
+  }
+  const authors = readAuthorBook()
+  const metas = readMetaBook()
+  const metaIds = Object.keys(metas)
+  for (let i = 0; i < metaIds.length; i++) {
+    const id = metaIds[i]
+    const meta: any = metas[id]
+    if (!id || !meta || typeof meta !== "object") continue
+    const info = ensure(id)
+    info.title = flat(meta.title || "")
+    info.cover = String(meta.cover || "").trim()
+    const metaAuthor = flat(meta.author || "")
+    info.author = !isBadAuthor(metaAuthor) ? metaAuthor : !isBadAuthor(authors[id]) ? String(authors[id]) : ""
+  }
   const favs = readFavs()
-  for (let i = 0; i < favs.length; i++) if (favs[i].bookId) map[favs[i].bookId] = favs[i].bookTitle
+  for (let i = 0; i < favs.length; i++) {
+    const fav = favs[i]
+    if (!fav.bookId) continue
+    const info = ensure(fav.bookId)
+    if (!info.title) info.title = fav.bookTitle || ""
+    if (!info.author && !isBadAuthor(fav.author)) info.author = fav.author
+    if (!info.cover && fav.cover) info.cover = fav.cover
+  }
   const rec = readRecent()
   for (let i = 0; i < rec.length; i++) {
-    const id = rec[i].bookId
-    if (id && !map[id]) map[id] = rec[i].bookTitle
+    const item = rec[i]
+    if (!item.bookId) continue
+    const info = ensure(item.bookId)
+    if (!info.title) info.title = item.bookTitle || ""
+    if (!info.cover && item.cover) info.cover = item.cover
+    if (!info.author && !isBadAuthor(authors[item.bookId])) info.author = String(authors[item.bookId])
   }
   return map
 }
@@ -2455,7 +2497,7 @@ async function probeAuthor(bookId: string, chapterUrl: string): Promise<string> 
  * 阅读记录里只有章节名。所以榜单和详情页顺手把简介 / 连载状态存一份，书架直接读。
  */
 
-type BookMeta = { intro: string; status: string; cover: string; cat: string }
+type BookMeta = { intro: string; status: string; cover: string; cat: string; title: string; author: string }
 
 const META_MAX = 200
 
@@ -2467,8 +2509,15 @@ function readMetaBook(): Record<string, BookMeta> {
 function metaOf(bookId: string): BookMeta {
   const all = readMetaBook()
   const hit = all[bookId]
-  if (!hit || typeof hit !== "object") return { intro: "", status: "", cover: "", cat: "" }
-  return { intro: hit.intro || "", status: hit.status || "", cover: hit.cover || "", cat: hit.cat || "" }
+  if (!hit || typeof hit !== "object") return { intro: "", status: "", cover: "", cat: "", title: "", author: "" }
+  return {
+    intro: hit.intro || "",
+    status: hit.status || "",
+    cover: hit.cover || "",
+    cat: hit.cat || "",
+    title: hit.title || "",
+    author: hit.author || "",
+  }
 }
 
 /** 书架卡片只有 bookId，封面靠这里存的直链 */
@@ -2476,7 +2525,9 @@ function coverOf(bookId: string): string {
   return metaOf(bookId).cover
 }
 
-function cacheMetaMany(rows: { id: string; intro?: string; status?: string; cover?: string; cat?: string }[]): void {
+function cacheMetaMany(
+  rows: { id: string; intro?: string; status?: string; cover?: string; cat?: string; title?: string; author?: string }[]
+): void {
   if (!rows || rows.length === 0) return
   const all = readMetaBook()
   let changed = false
@@ -2487,15 +2538,29 @@ function cacheMetaMany(rows: { id: string; intro?: string; status?: string; cove
     const status = (row.status || "").replace(/\s+/g, "")
     const cover = (row.cover || "").trim()
     const cat = flat(row.cat || "")
-    if (!intro && !status && !cover && !cat) continue
-    const old = all[row.id] || { intro: "", status: "", cover: "", cat: "" }
+    // 书名和封面成对存：统计榜按 bookId 取这一对，不再书名一份、封面一份地拼
+    const title = flat(row.title || "")
+    const authorRaw = flat(row.author || "")
+    const author = isBadAuthor(authorRaw) ? "" : authorRaw
+    if (!intro && !status && !cover && !cat && !title && !author) continue
+    const old: BookMeta = all[row.id] || { intro: "", status: "", cover: "", cat: "", title: "", author: "" }
     const next: BookMeta = {
       intro: intro || old.intro,
       status: status || old.status,
       cover: cover || old.cover,
       cat: cat || old.cat,
+      title: title || old.title || "",
+      author: author || old.author || "",
     }
-    if (next.intro === old.intro && next.status === old.status && next.cover === old.cover && next.cat === old.cat) continue
+    if (
+      next.intro === old.intro &&
+      next.status === old.status &&
+      next.cover === old.cover &&
+      next.cat === old.cat &&
+      next.title === (old.title || "") &&
+      next.author === (old.author || "")
+    )
+      continue
     all[row.id] = next
     changed = true
   }
@@ -2505,9 +2570,17 @@ function cacheMetaMany(rows: { id: string; intro?: string; status?: string; cove
   Storage.set("book.meta", all)
 }
 
-function cacheMeta(bookId: string, intro?: string, status?: string, cover?: string, cat?: string): void {
+function cacheMeta(
+  bookId: string,
+  intro?: string,
+  status?: string,
+  cover?: string,
+  cat?: string,
+  title?: string,
+  author?: string
+): void {
   if (!bookId) return
-  cacheMetaMany([{ id: bookId, intro, status, cover, cat }])
+  cacheMetaMany([{ id: bookId, intro, status, cover, cat, title, author }])
 }
 
 /* --------------------- 起点榜单的封面旁路（被动索引） ---------------------
@@ -2828,7 +2901,7 @@ async function searchItemFromBookPage(v: WebViewController, bookId: string): Pro
     const st = statusWord(toHans(b.status))
     const cover = b.cover || ""
     // 顺手写进卡片缓存，书架 / 榜单下次显示就是齐全的
-    cacheMeta(id, intro, st, cover, cat)
+    cacheMeta(id, intro, st, cover, cat, toHans(b.title), toHans(b.author))
     return {
       id: id,
       title: toHans(b.title),
@@ -7892,7 +7965,9 @@ function ReadStatsScreen({ onClose }: { onClose: () => void }) {
   }
 
   const period = useMemo(() => buildStatPeriod(tab, offset), [tab, offset])
-  const titles = useMemo(() => localBookTitles(), [])
+  const bookInfo = useMemo(() => localBookInfo(), [])
+  // 「阅读最久」榜点开的书籍详情（和书架点封面同一个 sheet）
+  const [detailBook, setDetailBook] = useState<{ bookId: string; title: string; author: string; cover: string } | null>(null)
   // 换视图 / 翻页就清掉手选的柱子，回到默认高亮
   useEffect(() => {
     setSel(null)
@@ -7967,6 +8042,25 @@ function ReadStatsScreen({ onClose }: { onClose: () => void }) {
       pickTab(list[next].key)
     })
 
+  const detailSheet = detailBook ? (
+    <BookModal
+      bookId={detailBook.bookId}
+      seed={{
+        id: detailBook.bookId,
+        title: detailBook.title,
+        author: detailBook.author,
+        status: "",
+        intro: "",
+        latest: "",
+        latestUrl: "",
+        cover: detailBook.cover,
+      }}
+      onClose={() => setDetailBook(null)}
+    />
+  ) : (
+    <Rectangle fill="clear" />
+  )
+
   return (
     <ZStack
       alignment="top"
@@ -7974,6 +8068,13 @@ function ReadStatsScreen({ onClose }: { onClose: () => void }) {
       navigationBarTitleDisplayMode="inline"
       presentationDragIndicator="hidden"
       toolbarVisibility="hidden"
+      sheet={{
+        isPresented: detailBook !== null,
+        onChanged: (v: boolean) => {
+          if (!v) setDetailBook(null)
+        },
+        content: detailSheet,
+      }}
     >
       <PageBackground />
       {/* 左右滑换周期挂在这一层 —— 它是滚动容器的**父层**，不是一个祖先的旁系：
@@ -8208,13 +8309,24 @@ function ReadStatsScreen({ onClose }: { onClose: () => void }) {
                     {rankTitle}
                   </Text>
                   {rankRows.map((row, index) => {
-                    const bookTitleOfRow = titles[row.bookId] || "这本书"
+                    const info = bookInfo[row.bookId] || { title: "", author: "", cover: "" }
+                    const bookTitleOfRow = info.title || "这本书"
                     return (
                       <HStack
                         key={"rank:" + row.bookId}
                         spacing={12}
                         alignment="center"
                         frame={{ maxWidth: "infinity" }}
+                        contentShape="rect"
+                        onTapGesture={() => {
+                          tapHaptic()
+                          setDetailBook({
+                            bookId: row.bookId,
+                            title: info.title,
+                            author: info.author,
+                            cover: info.cover,
+                          })
+                        }}
                       >
                         <Text
                           font="caption2"
@@ -8224,7 +8336,16 @@ function ReadStatsScreen({ onClose }: { onClose: () => void }) {
                         >
                           {String(index + 1)}
                         </Text>
-                        <Cover title={bookTitleOfRow} width={40} height={56} url={metaOf(row.bookId).cover} />
+                        {/* key 按 bookId 绑定 + 传作者：列表重排不残留上一本书的封面图，
+                            缺封面去起点索引找同名书时也按作者校验，不串同名不同作者的封面 */}
+                        <Cover
+                          key={"rank-cover:" + row.bookId}
+                          title={bookTitleOfRow}
+                          author={info.author}
+                          width={40}
+                          height={56}
+                          url={info.cover}
+                        />
                         <VStack spacing={4} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
                           <Text font="subheadline" fontWeight="semibold" foregroundStyle="label" lineLimit={2}>
                             {bookTitleOfRow}
@@ -8233,6 +8354,7 @@ function ReadStatsScreen({ onClose }: { onClose: () => void }) {
                             {"已经阅读 " + shortSpanText(row.sec)}
                           </Text>
                         </VStack>
+                        <Image systemName="chevron.right" font="caption2" fontWeight="semibold" foregroundStyle="tertiaryLabel" />
                       </HStack>
                     )
                   })}
@@ -9479,9 +9601,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.9"
+    return v ? String(v) : "4.10"
   } catch (e) {
-    return "4.9"
+    return "4.10"
   }
 })()
 
