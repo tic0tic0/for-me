@@ -1,5 +1,5 @@
 /**
- * 悬浮时钟 · Scripting 脚本 v1.3
+ * 悬浮时钟 · Scripting 脚本 v1.4
  * ---------------------------------------------------------------
  * 给凌晨抢美团券用的悬浮时钟，只显示时间，不做倒计时。
  *
@@ -720,11 +720,11 @@ const PIP_STATE = { status: "未开启" }
 /**
  * 视频悬浮窗宿主。
  * Scripting 3.2.2 的自定义界面 PiP 修饰符真机实测不工作（官方示例也弹不出），
- * 改走 3.2.2 新增的视频 PiP：开启时把接下来几分钟的时钟画面逐帧截图、
+ * 改走 3.2.2 新增的视频 PiP：开启时把接下来 2 分钟的时钟画面逐帧截图、
  * 用 AVAssetWriter 编成 MP4，再对齐校准时间播放并请求系统画中画。
  * 延迟/校准值是生成那一刻的，生成后不再刷新。
  */
-const VIDEO_SECONDS = 240
+const VIDEO_SECONDS = 120
 const VIDEO_FPS = 10
 const VIDEO_PATH = "/tmp/floating-clock.mp4"
 
@@ -764,10 +764,13 @@ async function generateClockVideo(startTs: number): Promise<string> {
     const image = i === 0 ? first : await capture(startTs + i * (1000 / VIDEO_FPS))
     if (!image) throw new Error("截图失败（第 " + i + " 帧）")
     const time = MediaTime.make({ value: i, timescale: VIDEO_FPS })
-    while (!videoInput.appendVideoFrame(image, time)) {
-      await videoInput.whenReady()
+    let appended = videoInput.appendVideoFrame(image, time)
+    for (let retry = 0; !appended && retry < 100; retry++) {
+      await sleep(20)
+      appended = videoInput.appendVideoFrame(image, time)
     }
-    if (i % 50 === 0) {
+    if (!appended) throw new Error("视频帧写入卡住（第 " + i + " 帧）")
+    if (i % 20 === 0) {
       PIP_STATE.status = "生成视频 " + Math.round((i / totalFrames) * 100) + "%"
     }
   }
@@ -775,8 +778,10 @@ async function generateClockVideo(startTs: number): Promise<string> {
   const silence = new Float32Array(44100)
   for (let sec = 0; sec < VIDEO_SECONDS; sec++) {
     const time = MediaTime.make({ value: sec * 44100, timescale: 44100 })
-    while (!audioInput.appendPCMSamples(silence, 44100, 1, time)) {
-      await audioInput.whenReady()
+    let audioAppended = audioInput.appendPCMSamples(silence, 44100, 1, time)
+    for (let retry = 0; !audioAppended && retry < 100; retry++) {
+      await sleep(20)
+      audioAppended = audioInput.appendPCMSamples(silence, 44100, 1, time)
     }
   }
   videoInput.markAsFinished()
@@ -790,7 +795,7 @@ function VideoPipHost() {
   const [loaded, setLoaded] = useState<boolean>(false)
   const [forgeTs, setForgeTs] = useState<number>(nowCalibrated())
   const shotRef = useRef<any>(null)
-  const forgeWidth = Device.screen.width - 32
+  const forgeWidth = 220
 
   if (!PIP_HOST.player) PIP_HOST.player = new AVPlayer()
   if (!PIP_HOST.pip) PIP_HOST.pip = new VideoPictureInPictureController()
@@ -809,7 +814,7 @@ function VideoPipHost() {
     }
     PIP_HOST.captureFrame = async (ts: number) => {
       setForgeTs(ts)
-      await sleep(2)
+      await sleep(16)
       return shotRef.current ? shotRef.current.screenshot() : null
     }
     ;(PIP_HOST as any).setLoaded = setLoaded
@@ -1181,7 +1186,7 @@ function HomeScreen({
           <SyncStatusBar def={ctx.source} synced={ctx.synced} />
 
           <Text font="footnote" foregroundStyle="secondaryLabel" frame={{ maxWidth: "infinity", alignment: "leading" }}>
-            {"点开启后会先生成接下来 4 分钟的时钟视频（几秒钟），生成完自动弹出悬浮窗，再切到美团即可，可拖动、双指捏合缩放。视频播完（4 分钟）后重新点开启。手动微调当前 " +
+            {"点开启后会先生成接下来 2 分钟的时钟视频，生成完自动弹出悬浮窗，再切到美团即可，可拖动、双指捏合缩放。视频播完（2 分钟）后重新点开启。手动微调当前 " +
               fmtOffsetMs(ctx.prefs.manualMs) +
               "，在「时间源」页里调整。"}
           </Text>
