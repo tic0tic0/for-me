@@ -1,5 +1,5 @@
 /**
- * 悬浮时钟 · Scripting 脚本 v1.0
+ * 悬浮时钟 · Scripting 脚本 v1.1
  * ---------------------------------------------------------------
  * 给凌晨抢美团券用的悬浮时钟，只显示时间，不做倒计时。
  *
@@ -40,6 +40,7 @@ import {
   VStack,
   ZStack,
   useEffect,
+  useMemo,
   useObservable,
   useRef,
   useState,
@@ -700,13 +701,18 @@ function ClockFace({
   )
 }
 
+/** 悬浮窗生命周期状态，主页小字提示读它，方便真机排查 */
+const PIP_STATE = { status: "未开启" }
+
 /**
  * PiP 内容视图。官方要求：副作用等 onPipStart 再启动，onPipStop 清理；
  * PiP 专用回调只能写在这个视图上。
  */
 function PipView({ onLatency }: { onLatency: (ms: number) => void }) {
   const [started, setStarted] = useState<boolean>(false)
-  const [renderWidth, setRenderWidth] = useState<number>(Device.screen.width)
+  // 固定设计画布，系统负责把画面缩放到悬浮窗大小；
+  // 不要用 onPipRenderSizeChanged 回写 frame，容易和系统互相追赶
+  const renderWidth = 360
   const ts = useTenthTick(started)
   const latencyRef = useRef<number>(LIVE.latencyMs)
   const [latencyMs, setLatencyMs] = useState<number>(LIVE.latencyMs)
@@ -736,11 +742,13 @@ function PipView({ onLatency }: { onLatency: (ms: number) => void }) {
     <ZStack
       frame={{ width: renderWidth, height: renderWidth * 0.46 }}
       background={PIP_BG}
-      onPipStart={() => setStarted(true)}
-      onPipStop={() => setStarted(false)}
-      onPipRenderSizeChanged={(size: any) => {
-        const w = size && typeof size.width === "number" ? size.width : 0
-        if (w > 80) setRenderWidth(w)
+      onPipStart={() => {
+        PIP_STATE.status = "已启动"
+        setStarted(true)
+      }}
+      onPipStop={() => {
+        PIP_STATE.status = "已停止"
+        setStarted(false)
       }}
       pipHideOnForeground={false}
     >
@@ -793,15 +801,8 @@ function SourceBadge({ def, size }: { def: SourceDef; size: number }) {
 }
 
 /** 底部同步状态条：照截图，源 ←→ 已同步 ←→ 显示时间 */
-function SyncStatusBar({
-  def,
-  synced,
-  ts,
-}: {
-  def: SourceDef
-  synced: boolean
-  ts: number
-}) {
+function SyncStatusBar({ def, synced }: { def: SourceDef; synced: boolean }) {
+  const ts = useTenthTick(true)
   const time = splitTime(ts)
   return (
     <ZStack frame={{ maxWidth: "infinity" }}>
@@ -896,25 +897,101 @@ function glassTintTouch(color: string, shape: Shape = capsule()): any {
   return { background: cssColor(color), clipShape: shape }
 }
 
+function ClockPreview({ ctx }: { ctx: Ctx }) {
+  const ts = useTenthTick(true)
+  const latency = ctx.prefs.latencies[ctx.target.id]
+  return (
+    <ClockFace
+      width={Device.screen.width - 32}
+      ts={ts}
+      latencyMs={latency ? latency.ms : -1}
+      sourceName={ctx.source.name}
+      calibMs={ctx.calibMs}
+    />
+  )
+}
+
+function PipToggleButton({ togglePip }: { togglePip: () => Promise<boolean> }) {
+  const [on, setOn] = useState<boolean>(false)
+  return (
+    <Button
+      buttonStyle="plain"
+      action={tap(async () => setOn(await togglePip()))}
+      accessibilityLabel={on ? "关闭悬浮窗" : "开启悬浮窗"}
+    >
+      <HStack
+        spacing={8}
+        alignment="center"
+        frame={{ maxWidth: "infinity", height: 58 }}
+        contentShape={capsule()}
+        {...glassTintTouch(on ? "#E5484D" : "#2F8FE0")}
+      >
+        <Spacer />
+        <Image
+          systemName={on ? "pip.exit" : "pip.enter"}
+          font="body"
+          fontWeight="semibold"
+          foregroundStyle={cssColor("#FFFFFF")}
+        />
+        <Text font="headline" fontWeight="semibold" foregroundStyle={cssColor("#FFFFFF")}>
+          {on ? "关闭悬浮窗" : "开启悬浮窗"}
+        </Text>
+        <Spacer />
+      </HStack>
+    </Button>
+  )
+}
+
+function PipStatusText() {
+  const [status, setStatus] = useState<string>(PIP_STATE.status)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (PIP_STATE.status !== status) setStatus(PIP_STATE.status)
+    }, 400)
+    return () => clearInterval(timer)
+  }, [status])
+  return (
+    <Text
+      font="caption"
+      foregroundStyle="tertiaryLabel"
+      frame={{ maxWidth: "infinity", alignment: "center" }}
+    >
+      {"悬浮窗状态：" + status}
+    </Text>
+  )
+}
+
 function HomeScreen({
   ctx,
   pipPresented,
-  pipOn,
   togglePip,
   syncAndMeasure,
   busyAll,
 }: {
   ctx: Ctx
   pipPresented: any
-  pipOn: boolean
-  togglePip: () => void
+  togglePip: () => Promise<boolean>
   syncAndMeasure: () => void
   busyAll: boolean
 }) {
-  const ts = useTenthTick(true)
-  const width = Device.screen.width - 32
-  const latency = ctx.prefs.latencies[ctx.target.id]
   const syncRecord = ctx.prefs.syncs[ctx.source.id]
+  const latency = ctx.prefs.latencies[ctx.target.id]
+  // PiP 内容元素必须稳定：主页任何重渲染都不能换掉它，
+  // 否则系统刚要呈现悬浮窗就被新内容顶掉，看起来就是「点了没反应」
+  const recordLatencyRef = useRef(ctx.recordLatency)
+  recordLatencyRef.current = ctx.recordLatency
+  const pipContent = useMemo(
+    () => <PipView onLatency={(ms: number) => recordLatencyRef.current(ms)} />,
+    []
+  )
+  const pipProp = useMemo(
+    () => ({
+      isPresented: pipPresented,
+      maximumUpdatesPerSecond: 60,
+      content: pipContent,
+    }),
+    [pipPresented, pipContent]
+  )
 
   return (
     <ZStack
@@ -930,39 +1007,15 @@ function HomeScreen({
           </Button>
         ),
       }}
-      pip={{
-        isPresented: pipPresented,
-        maximumUpdatesPerSecond: 60,
-        content: <PipView onLatency={ctx.recordLatency} />,
-      }}
+      pip={pipProp}
     >
       <PageBackground />
       <ScrollView>
         <VStack spacing={16} padding={{ horizontal: 16, top: 8, bottom: 36 }} frame={{ maxWidth: "infinity" }}>
-          <ClockFace
-            width={width}
-            ts={ts}
-            latencyMs={latency ? latency.ms : -1}
-            sourceName={ctx.source.name}
-            calibMs={ctx.calibMs}
-          />
+          <ClockPreview ctx={ctx} />
 
-          <Button buttonStyle="plain" action={tap(togglePip)} accessibilityLabel={pipOn ? "关闭悬浮窗" : "开启悬浮窗"}>
-            <HStack
-              spacing={8}
-              alignment="center"
-              frame={{ maxWidth: "infinity", height: 58 }}
-              contentShape={capsule()}
-              {...glassTintTouch(pipOn ? "#E5484D" : "#2F8FE0")}
-            >
-              <Spacer />
-              <Image systemName={pipOn ? "pip.exit" : "pip.enter"} font="body" fontWeight="semibold" foregroundStyle={cssColor("#FFFFFF")} />
-              <Text font="headline" fontWeight="semibold" foregroundStyle={cssColor("#FFFFFF")}>
-                {pipOn ? "关闭悬浮窗" : "开启悬浮窗"}
-              </Text>
-              <Spacer />
-            </HStack>
-          </Button>
+          <PipToggleButton togglePip={togglePip} />
+          <PipStatusText />
 
           <Button buttonStyle="plain" action={tap(syncAndMeasure)} accessibilityLabel="重新同步并测延迟">
             <HStack
@@ -1056,7 +1109,7 @@ function HomeScreen({
             </NavigationLink>
           </HStack>
 
-          <SyncStatusBar def={ctx.source} synced={ctx.synced} ts={ts} />
+          <SyncStatusBar def={ctx.source} synced={ctx.synced} />
 
           <Text font="footnote" foregroundStyle="secondaryLabel" frame={{ maxWidth: "infinity", alignment: "leading" }}>
             {"开启悬浮窗后直接切到美团，时钟会悬在页面上，可拖动位置、双指捏合缩放。手动微调当前 " +
@@ -1287,7 +1340,7 @@ function SourceScreen({ ctx }: { ctx: Ctx }) {
             </Text>
           ) : null}
 
-          <SyncStatusBar def={ctx.source} synced={ctx.synced} ts={ts} />
+          <SyncStatusBar def={ctx.source} synced={ctx.synced} />
           <Text font="footnote" foregroundStyle="secondaryLabel" frame={{ maxWidth: "infinity", alignment: "leading" }}>
             校准时连采多次服务器毫秒时间戳，取低延迟样本的中位数。某个源标「未同步」且刷新失败，说明它的接口现在拿不到毫秒级时间，换一个源或稍后再试。
           </Text>
@@ -1423,7 +1476,7 @@ function App() {
   const [busyTargetId, setBusyTargetId] = useState<string>("")
   const [busyAll, setBusyAll] = useState<boolean>(false)
   const [message, setMessage] = useState<string>("")
-  const [pipOn, setPipOn] = useState<boolean>(false)
+  const pipOnRef = useRef<boolean>(false)
   const pipPresented = useObservable(false)
   const prefsRef = useRef<Prefs>(prefs)
   prefsRef.current = prefs
@@ -1508,11 +1561,12 @@ function App() {
     void runMeasure(target)
   }, [])
 
-  const togglePip = async () => {
-    if (pipOn) {
+  const togglePip = async (): Promise<boolean> => {
+    if (pipOnRef.current) {
+      pipOnRef.current = false
       pipPresented.setValue(false)
-      setPipOn(false)
-      return
+      PIP_STATE.status = "已关闭"
+      return false
     }
     // 从没同步过就先校准再开窗；同步过则立刻开窗，校准在后台刷新
     if (source.id !== "device" && !prefsRef.current.syncs[source.id]) {
@@ -1525,8 +1579,10 @@ function App() {
     } else if (record && Date.now() - record.at > 10 * 60 * 1000) {
       void runSync(source)
     }
+    pipOnRef.current = true
+    PIP_STATE.status = "启动中…"
     pipPresented.setValue(true)
-    setPipOn(true)
+    return true
   }
 
   const ctx: Ctx = {
@@ -1670,7 +1726,6 @@ function App() {
       <HomeScreen
         ctx={ctx}
         pipPresented={pipPresented}
-        pipOn={pipOn}
         togglePip={togglePip}
         syncAndMeasure={syncAndMeasure}
         busyAll={busyAll}
@@ -1683,7 +1738,6 @@ async function main() {
   try {
     await Navigation.present({
       element: <App />,
-      modalPresentationStyle: "fullScreen",
     })
   } finally {
     Script.exit()
