@@ -1154,7 +1154,8 @@ type Recent = {
 }
 
 const store = new Map<string, any>()
-const STORE_LIMIT = 30
+const storeTs = new Map<string, number>()
+const STORE_LIMIT = 60
 
 /** 读内存缓存并刷新 LRU 顺序：刚用过的别被下一批榜单 / 目录挤掉 */
 function storeGet(key: string): any {
@@ -1166,14 +1167,27 @@ function storeGet(key: string): any {
 }
 
 function storePut(key: string, value: any) {
+  storePutAt(key, value, Date.now())
+}
+
+/** 带原始抓取时间入内存：从磁盘读回来的旧数据不能假装是刚抓的，过期判断靠它 */
+function storePutAt(key: string, value: any, ts: number) {
   // 更新已有 key 时先删再写：既刷新顺序，也不会在满员时白白淘汰最旧的一项
   if (store.has(key)) store.delete(key)
   while (store.size >= STORE_LIMIT) {
     const first = store.keys().next()
     if (first.done) break
     store.delete(first.value)
+    storeTs.delete(first.value)
   }
   store.set(key, value)
+  storeTs.set(key, ts)
+}
+
+/** 这份内存缓存抓了多久了（毫秒）；没记过时间当作很旧 */
+function storeAge(key: string): number {
+  const ts = storeTs.get(key)
+  return ts ? Date.now() - ts : Number.MAX_SAFE_INTEGER
 }
 
 /* --------------------------------------------------------------------------
@@ -1198,12 +1212,21 @@ const DISK_TOC_PREFIX = "cache.toc.v4."
 const DISK_TOC_INDEX = "cache.toc.index"
 const DISK_BOOK_PREFIX = "cache.book.v4."
 const DISK_BOOK_INDEX = "cache.book.index"
-const DISK_KEEP_CHAP = 12
-const DISK_KEEP_TOC = 4
-const DISK_KEEP_BOOK = 4
+const DISK_RANK_PREFIX = "cache.rank.v1."
+const DISK_RANK_INDEX = "cache.rank.index"
+const DISK_KEEP_CHAP = 30
+const DISK_KEEP_TOC = 20
+const DISK_KEEP_BOOK = 20
+const DISK_KEEP_RANK = 24
 const DISK_MAX_CHAP = 60000
 const DISK_MAX_TOC = 120000
 const DISK_MAX_BOOK = 120000
+const DISK_MAX_RANK = 120000
+/* 过期口径：榜单 30 分钟、详情/目录 6 小时。过期不是删掉重等，而是先把旧的顶上显示、
+   后台悄悄抓一份新的换上（stale-while-revalidate），页面靠 CACHE_CH 通知换数据。 */
+const RANK_TTL = 30 * 60 * 1000
+const BOOK_TTL = 6 * 3600 * 1000
+const CACHE_CH = channel<[string]>()
 
 type DiskRef = { k: string; ts: number }
 
@@ -1225,8 +1248,8 @@ function diskIndex(indexKey: string): DiskRef[] {
   return out
 }
 
-/** 读盘：命中就把这一项提到索引最前面（LRU），没命中返回 null */
-function diskRead(indexKey: string, prefix: string, id: string): any {
+/** 读盘：命中就把这一项提到索引最前面（LRU），没命中返回 null。ts 是当初抓取的时间 */
+function diskReadEntry(indexKey: string, prefix: string, id: string): { data: any; ts: number } | null {
   const key = refKey(id)
   const list = diskIndex(indexKey)
   let at = -1
@@ -1239,7 +1262,12 @@ function diskRead(indexKey: string, prefix: string, id: string): any {
     next.unshift(next.splice(at, 1)[0])
     Storage.set(indexKey, next)
   }
-  return hit.data
+  return { data: hit.data, ts: Number(hit.ts) || 0 }
+}
+
+function diskRead(indexKey: string, prefix: string, id: string): any {
+  const entry = diskReadEntry(indexKey, prefix, id)
+  return entry ? entry.data : null
 }
 
 /** 写盘：超长直接放弃；写完顺手淘汰超出条数的旧项 */
@@ -1256,7 +1284,7 @@ function diskWrite(indexKey: string, prefix: string, id: string, data: any, keep
   if (size > maxSize) return
   const key = refKey(id)
   try {
-    Storage.set(prefix + key, { id: id, data: data })
+    Storage.set(prefix + key, { id: id, data: data, ts: Date.now() })
   } catch (e) {
     return
   }
@@ -1278,10 +1306,13 @@ function diskWrite(indexKey: string, prefix: string, id: string, data: any, keep
  */
 function clearAllCache() {
   store.clear()
+  storeTs.clear()
+  coverDiskClear()
   const pairs: { index: string; prefix: string }[] = [
     { index: DISK_CHAP_INDEX, prefix: DISK_CHAP_PREFIX },
     { index: DISK_TOC_INDEX, prefix: DISK_TOC_PREFIX },
     { index: DISK_BOOK_INDEX, prefix: DISK_BOOK_PREFIX },
+    { index: DISK_RANK_INDEX, prefix: DISK_RANK_PREFIX },
   ]
   for (let p = 0; p < pairs.length; p++) {
     const list = diskIndex(pairs[p].index)
@@ -1294,6 +1325,22 @@ function clearAllCache() {
       Storage.remove(pairs[p].index)
     } catch (e) {}
   }
+}
+
+/* 过期缓存的后台刷新：同一份数据同时只抓一次，抓完广播 key，正在看的页面自己换上新数据。
+   失败就静默留着旧的——反正旧的已经在显示了，下次打开再试。 */
+const REFRESHING: Record<string, boolean> = {}
+function refreshInBackground(key: string, job: () => Promise<any>): void {
+  if (REFRESHING[key]) return
+  REFRESHING[key] = true
+  job()
+    .then(() => {
+      delete REFRESHING[key]
+      CACHE_CH.emit(key)
+    })
+    .catch(() => {
+      delete REFRESHING[key]
+    })
 }
 
 /** 屏蔽词表清洗：去空、去重、单条 24 字上限、最多 200 条 */
@@ -1490,16 +1537,35 @@ function readerInfoText(info?: string): string {
   return head.replace(/[|｜,，、;；:：\s]+$/, "").trim()
 }
 
+function rankKeyOf(type: string, cat: number, status: number, page: number): string {
+  if (isQidianRank(type)) return "qdrank:" + (type === "qdhotsales" ? "hotsales" : "yuepiao") + ":" + cat + ":" + page
+  return "rank:" + `${BASE}/novels/${type}_${cat}_${status}_${page}.html`
+}
+
+/** 榜单读法：内存 → 磁盘 → 网络。30 分钟内的直接用；过期先顶上显示、后台刷新换新 */
 async function getRank(type: string, cat: number, status: number, page: number): Promise<RankData> {
+  const key = rankKeyOf(type, cat, status, page)
+  const hit = storeGet(key)
+  if (hit) {
+    if (storeAge(key) > RANK_TTL) refreshInBackground(key, () => fetchRankFresh(type, cat, status, page))
+    return sanitizeRankData(hit as RankData)
+  }
+  const disk = diskReadEntry(DISK_RANK_INDEX, DISK_RANK_PREFIX, key)
+  if (disk && disk.data && Array.isArray(disk.data.items) && disk.data.items.length > 0) {
+    storePutAt(key, disk.data, disk.ts)
+    if (Date.now() - disk.ts > RANK_TTL) refreshInBackground(key, () => fetchRankFresh(type, cat, status, page))
+    if (isQidianRank(type)) indexQdCovers(disk.data as RankData)
+    return sanitizeRankData(disk.data as RankData)
+  }
+  return fetchRankFresh(type, cat, status, page)
+}
+
+async function fetchRankFresh(type: string, cat: number, status: number, page: number): Promise<RankData> {
   // 起点两个榜走 m.qidian.com（服务端直出），字段与分页规则都不一样，单独一条路
-  if (isQidianRank(type)) return await getQidianRank(type, cat, page)
+  if (isQidianRank(type)) return await fetchQidianRankFresh(type, cat, page)
   const url = `${BASE}/novels/${type}_${cat}_${status}_${page}.html`
   const key = "rank:" + url
-  const hit = storeGet(key)
-  if (hit) return sanitizeRankData(hit as RankData)
   return serial(async () => {
-    const again = storeGet(key)
-    if (again) return sanitizeRankData(again as RankData)
     const v = await openPage(url, "document.querySelector('#article_list_content')")
     const raw = await jsStr(v, JS_RANK)
     const data = JSON.parse(raw) as RankData
@@ -1539,6 +1605,7 @@ async function getRank(type: string, cat: number, status: number, page: number):
     const res: RankData = { items: list, maxPage: data.maxPage, current: data.current }
     cacheMetaMany(metas)
     storePut(key, res)
+    diskWrite(DISK_RANK_INDEX, DISK_RANK_PREFIX, key, res, DISK_KEEP_RANK, DISK_MAX_RANK)
     return res
   })
 }
@@ -1609,20 +1676,10 @@ function indexQdCovers(data: RankData): void {
   rememberQdCovers(rows)
 }
 
-async function getQidianRank(type: string, cat: number, page: number): Promise<RankData> {
+async function fetchQidianRankFresh(type: string, cat: number, page: number): Promise<RankData> {
   const path = type === "qdhotsales" ? "hotsales" : "yuepiao"
   const key = "qdrank:" + path + ":" + cat + ":" + page
-  const hit = storeGet(key)
-  if (hit) {
-    indexQdCovers(hit as RankData)
-    return hit as RankData
-  }
   return serial(async () => {
-    const again = storeGet(key)
-    if (again) {
-      indexQdCovers(again as RankData)
-      return again as RankData
-    }
     const v = await getEngine()
     // 接口和榜单页同源就能用：WebView 还没站在 m.qidian.com 上时，先打开一页榜单把 cookie 带上
     const cur = await jsStr(v, "return location.href").catch(() => "")
@@ -1669,24 +1726,32 @@ async function getQidianRank(type: string, cat: number, page: number): Promise<R
     // 顺手把「书名 → 起点封面」记下来：101 站同名的书没封面时直接用
     indexQdCovers(out)
     storePut(key, out)
+    diskWrite(DISK_RANK_INDEX, DISK_RANK_PREFIX, key, out, DISK_KEEP_RANK, DISK_MAX_RANK)
     return out
   })
 }
 
 async function getBook(bookId: string): Promise<BookData> {
-  const url = `${BASE}/book/${bookId}.html`
   const key = "book:" + bookId
   const hit = storeGet(key)
-  if (hit) return hit as BookData
-  // 上次运行留下的详情：直接顶上，不用再等网页
-  const diskHit = diskRead(DISK_BOOK_INDEX, DISK_BOOK_PREFIX, bookId)
-  if (diskHit && diskHit.id) {
-    storePut(key, diskHit)
-    return diskHit as BookData
+  if (hit) {
+    if (storeAge(key) > BOOK_TTL) refreshInBackground(key, () => fetchBookFresh(bookId))
+    return hit as BookData
   }
+  // 上次运行留下的详情：直接顶上，不用再等网页；太旧了后台刷新，最新章节自己换上
+  const disk = diskReadEntry(DISK_BOOK_INDEX, DISK_BOOK_PREFIX, bookId)
+  if (disk && disk.data && disk.data.id) {
+    storePutAt(key, disk.data, disk.ts)
+    if (Date.now() - disk.ts > BOOK_TTL) refreshInBackground(key, () => fetchBookFresh(bookId))
+    return disk.data as BookData
+  }
+  return fetchBookFresh(bookId)
+}
+
+async function fetchBookFresh(bookId: string): Promise<BookData> {
+  const url = `${BASE}/book/${bookId}.html`
+  const key = "book:" + bookId
   return serial(async () => {
-    const again = storeGet(key)
-    if (again) return again as BookData
     const v = await openPage(url, "document.querySelector('.booknav2 h1')")
     const raw = await jsStr(v, JS_BOOK)
     const d = JSON.parse(raw) as BookData
@@ -1719,15 +1784,22 @@ async function getBook(bookId: string): Promise<BookData> {
 async function getToc(bookId: string): Promise<TocItem[]> {
   const key = "toc:" + bookId
   const hit = storeGet(key)
-  if (hit) return hit as TocItem[]
-  const diskHit = diskRead(DISK_TOC_INDEX, DISK_TOC_PREFIX, bookId)
-  if (diskHit && Array.isArray(diskHit) && diskHit.length > 0) {
-    storePut(key, diskHit)
-    return diskHit as TocItem[]
+  if (hit) {
+    if (storeAge(key) > BOOK_TTL) refreshInBackground(key, () => fetchTocFresh(bookId))
+    return hit as TocItem[]
   }
+  const disk = diskReadEntry(DISK_TOC_INDEX, DISK_TOC_PREFIX, bookId)
+  if (disk && Array.isArray(disk.data) && disk.data.length > 0) {
+    storePutAt(key, disk.data, disk.ts)
+    if (Date.now() - disk.ts > BOOK_TTL) refreshInBackground(key, () => fetchTocFresh(bookId))
+    return disk.data as TocItem[]
+  }
+  return fetchTocFresh(bookId)
+}
+
+async function fetchTocFresh(bookId: string): Promise<TocItem[]> {
+  const key = "toc:" + bookId
   return serial(async () => {
-    const again = storeGet(key)
-    if (again) return again as TocItem[]
     const v = await openPage(`${BASE}/book/${bookId}/index.html`, "document.querySelector('#allchapter')")
     const raw = await v.callAsyncJavaScript<string>(JS_TOC.replace("__BOOK__", encodeURIComponent(bookId)))
     const arr = JSON.parse(raw || "[]") as TocItem[]
@@ -2657,7 +2729,7 @@ function qdCoverOf(title: string, author?: string): string {
 function qdCoverSized(url: string, widthPt: number): string {
   const u = (url || "").trim()
   if (u.indexOf("bookcover.yuewen.com") < 0) return u
-  const size = widthPt >= 120 ? 600 : widthPt >= 56 ? 300 : 180
+  const size = widthPt >= 120 ? 600 : widthPt >= 80 ? 300 : 180
   return u.replace(/\/(90|150|180|300|600)(\.webp)?$/, "/" + size)
 }
 
@@ -4007,8 +4079,8 @@ function channel<Args extends any[]>(): Channel<Args> {
 }
 
 /** 网络图 → UIImage。封面、背景模糊都走这一条，别再各写一份 fetch + 解码。 */
-async function fetchImage(url: string): Promise<{ img: any; size: number }> {
-  const empty = { img: null, size: 0 }
+async function fetchImage(url: string): Promise<{ img: any; size: number; buf: any }> {
+  const empty = { img: null, size: 0, buf: null }
   if (!url) return empty
   try {
     // 封面下载最多 2 并发：一张图挂住不返回，整个队列都会堵在它后面。
@@ -4022,7 +4094,7 @@ async function fetchImage(url: string): Promise<{ img: any; size: number }> {
     const g: any = globalThis as any
     const data = g.Data && typeof g.Data.fromArrayBuffer === "function" ? g.Data.fromArrayBuffer(buf) : null
     const img = data && g.UIImage && typeof g.UIImage.fromData === "function" ? g.UIImage.fromData(data) : null
-    return { img: img || null, size: size }
+    return { img: img || null, size: size, buf: img ? buf : null }
   } catch (e) {
     return empty
   }
@@ -4034,7 +4106,7 @@ async function fetchImage(url: string): Promise<{ img: any; size: number }> {
 const COVER_IMG: Record<string, any> = {}
 const COVER_IMG_ORDER: string[] = []
 const COVER_IMG_PENDING: Record<string, Promise<any>> = {}
-const COVER_IMG_MAX = 40
+const COVER_IMG_MAX = 80
 /* 最近一次确实下不来的（防盗链/超时/非 200）：记个时间戳，这段时间内别再为它干等。
    只放内存、会过期，不会像 coverKind 那样把真封面永久判死。 */
 function coverImageCached(url: string): any {
@@ -4055,7 +4127,149 @@ function coverImageCached(url: string): any {
    所以封面图统一走这里，最多 2 个并发，失败退避重试一次。 */
 const COVER_DL_Q: any[] = []
 let coverDlActive = 0
-const COVER_DL_MAX = 2
+const COVER_DL_MAX = 4
+
+/* 封面磁盘缓存：图片是二进制，Storage 键值库存着别扭，改存文件（App Group 目录，
+   「文件」App 里看不见）。索引记在 Storage 里管 LRU：最多 300 张 / 30MB，超了淘汰最旧的。
+   任何一步出问题都静默退回纯内存模式，封面显示不受影响。 */
+const COVER_DISK_INDEX = "cover.disk.index.v1"
+const COVER_DISK_MAX = 300
+const COVER_DISK_MAX_BYTES = 30 * 1024 * 1024
+let coverDiskDirCache: string | null = null
+let coverDiskIndexCache: { k: string; url: string; ts: number; size: number }[] | null = null
+let coverDiskIndexDirtyAt = 0
+
+function coverFm(): any {
+  const g: any = globalThis as any
+  return g.FileManager || null
+}
+
+function coverDiskDir(): string {
+  if (coverDiskDirCache !== null) return coverDiskDirCache
+  coverDiskDirCache = ""
+  try {
+    const fm = coverFm()
+    const base = fm && (fm.appGroupDocumentsDirectory || fm.documentsDirectory)
+    if (!base) return ""
+    const dir = String(base).replace(/\/$/, "") + "/read-cover-cache"
+    if (typeof fm.existsSync === "function" && !fm.existsSync(dir)) {
+      if (typeof fm.createDirectorySync === "function") fm.createDirectorySync(dir, true)
+    }
+    coverDiskDirCache = dir
+  } catch (e) {
+    coverDiskDirCache = ""
+  }
+  return coverDiskDirCache
+}
+
+function coverDiskIndex(): { k: string; url: string; ts: number; size: number }[] {
+  if (coverDiskIndexCache) return coverDiskIndexCache
+  let list: any[] = []
+  try {
+    const raw = Storage.get<any[]>(COVER_DISK_INDEX)
+    if (Array.isArray(raw)) list = raw
+  } catch (e) {}
+  coverDiskIndexCache = list.filter(x => x && x.k && x.url)
+  return coverDiskIndexCache
+}
+
+function coverDiskSaveIndex(force: boolean): void {
+  const now = Date.now()
+  if (!force && now - coverDiskIndexDirtyAt < 5000) return
+  coverDiskIndexDirtyAt = now
+  try {
+    Storage.set(COVER_DISK_INDEX, coverDiskIndex())
+  } catch (e) {}
+}
+
+function coverDiskPath(k: string): string {
+  const dir = coverDiskDir()
+  return dir ? dir + "/" + k + ".img" : ""
+}
+
+/** 从磁盘读封面并解码；没存过 / 读坏了返回 null，调用方照常走网络 */
+async function coverDiskLoad(url: string): Promise<any> {
+  try {
+    const fm = coverFm()
+    const k = refKey(url)
+    const list = coverDiskIndex()
+    let at = -1
+    for (let i = 0; i < list.length; i++) if (list[i].k === k && list[i].url === url) at = i
+    if (at < 0 || !fm) return null
+    const path = coverDiskPath(k)
+    if (!path) return null
+    let data: any = null
+    if (typeof fm.readAsData === "function") data = await fm.readAsData(path)
+    if (!data) return null
+    const g: any = globalThis as any
+    const img = g.UIImage && typeof g.UIImage.fromData === "function" ? g.UIImage.fromData(data) : null
+    if (!img) return null
+    if (at > 0) {
+      list.unshift(list.splice(at, 1)[0])
+      coverDiskSaveIndex(false)
+    }
+    return img
+  } catch (e) {
+    return null
+  }
+}
+
+/** 下载到的封面原始字节落盘（不等它，失败就算了） */
+function coverDiskWrite(url: string, buf: any): void {
+  try {
+    const fm = coverFm()
+    if (!fm || !buf || typeof fm.writeAsBytes !== "function") return
+    const k = refKey(url)
+    const path = coverDiskPath(k)
+    if (!path) return
+    const bytes = new Uint8Array(buf)
+    const size = bytes.byteLength
+    if (size <= 0) return
+    Promise.resolve(fm.writeAsBytes(path, bytes))
+      .then(() => {
+        const list = coverDiskIndex().filter(x => x.k !== k)
+        list.unshift({ k: k, url: url, ts: Date.now(), size: size })
+        let total = 0
+        for (let i = 0; i < list.length; i++) total += Number(list[i].size) || 0
+        while (list.length > COVER_DISK_MAX || total > COVER_DISK_MAX_BYTES) {
+          const drop = list.pop()
+          if (!drop) break
+          total -= Number(drop.size) || 0
+          try {
+            if (typeof fm.removeSync === "function") fm.removeSync(coverDiskPath(drop.k))
+          } catch (e) {}
+        }
+        coverDiskIndexCache = list
+        coverDiskSaveIndex(true)
+      })
+      .catch(() => {})
+  } catch (e) {}
+}
+
+function coverDiskClear(): void {
+  try {
+    const fm = coverFm()
+    const dir = coverDiskDir()
+    if (fm && dir && typeof fm.removeSync === "function") fm.removeSync(dir)
+  } catch (e) {}
+  coverDiskDirCache = null
+  coverDiskIndexCache = []
+  try {
+    Storage.remove(COVER_DISK_INDEX)
+  } catch (e) {}
+}
+
+/** 解好的位图进内存 LRU（磁盘读回来的和刚下载的共用） */
+function coverRemember(url: string, img: any): void {
+  COVER_IMG[url] = img
+  const dup = COVER_IMG_ORDER.indexOf(url)
+  if (dup >= 0) COVER_IMG_ORDER.splice(dup, 1)
+  COVER_IMG_ORDER.push(url)
+  while (COVER_IMG_ORDER.length > COVER_IMG_MAX) {
+    const drop = COVER_IMG_ORDER.shift()
+    if (drop && drop !== url) delete COVER_IMG[drop]
+  }
+}
 
 async function coverFetchOnce(url: string): Promise<any> {
   const got = await fetchImage(url)
@@ -4066,14 +4280,8 @@ async function coverFetchOnce(url: string): Promise<any> {
     return null
   }
   const img = got.img
-  COVER_IMG[url] = img
-  const dup = COVER_IMG_ORDER.indexOf(url)
-  if (dup >= 0) COVER_IMG_ORDER.splice(dup, 1)
-  COVER_IMG_ORDER.push(url)
-  while (COVER_IMG_ORDER.length > COVER_IMG_MAX) {
-    const drop = COVER_IMG_ORDER.shift()
-    if (drop && drop !== url) delete COVER_IMG[drop]
-  }
+  coverRemember(url, img)
+  if (got.buf) coverDiskWrite(url, got.buf)
   // 顺手把"这是真封面"记进全局，列表里的 Cover 就不用再去探测
   rememberCoverKind(url, "ok")
   return img
@@ -4106,6 +4314,13 @@ async function loadCoverImage(url: string): Promise<any> {
   const running = COVER_IMG_PENDING[url]
   if (running) return running
   const task = (async () => {
+    // 先查磁盘：存过的封面本地解码，不走网络（榜单那几十本固定书靠这个秒出）
+    const diskImg = await coverDiskLoad(url)
+    if (diskImg) {
+      coverRemember(url, diskImg)
+      rememberCoverKind(url, "ok")
+      return diskImg
+    }
     let img = await coverQueued(url)
     if (!img) {
       // 一次失败很可能是被限流：退一下再试一次，别让"这张封面永远没位图"
@@ -4658,6 +4873,18 @@ function RankingScreen() {
     }
   }, [type, cat, status, tick])
 
+  // 过期榜单后台刷新完：还停在第一页就直接换上新数据（翻过页的不打扰，避免列表跳动）
+  useEffect(() => {
+    return CACHE_CH.on(key => {
+      if (page !== 1 || key !== rankKeyOf(type, cat, status, 1)) return
+      const fresh = storeGet(key) as RankData | undefined
+      if (fresh && Array.isArray(fresh.items)) {
+        setItems(fresh.items)
+        setMaxPage(fresh.maxPage > 0 ? fresh.maxPage : 1)
+      }
+    })
+  }, [type, cat, status, page])
+
   const busyRef = useRef<boolean>(false)
   const loadMore = () => {
     if (loading || busyRef.current) return
@@ -4872,6 +5099,15 @@ function BookScreen({
       alive = false
     }
   }, [bookId, tick])
+
+  // 过期详情后台刷新完：最新章节等信息直接换上，不用退出重进
+  useEffect(() => {
+    return CACHE_CH.on(key => {
+      if (key !== "book:" + bookId) return
+      const fresh = storeGet(key) as BookData | undefined
+      if (fresh && fresh.id) setBook(fresh)
+    })
+  }, [bookId])
 
   const resume = readProgress(bookId)
   const title = book ? book.title : seed ? seed.title : "书籍 " + bookId
@@ -5136,6 +5372,15 @@ function TocScreen({ bookId, bookTitle, currentUrl }: { bookId: string; bookTitl
       alive = false
     }
   }, [bookId, tick])
+
+  // 过期目录后台刷新完：新章节直接出现在列表里
+  useEffect(() => {
+    return CACHE_CH.on(key => {
+      if (key !== "toc:" + bookId) return
+      const fresh = storeGet(key) as TocItem[] | undefined
+      if (fresh && Array.isArray(fresh) && fresh.length > 0) setList(fresh)
+    })
+  }, [bookId])
 
   const currentIndex = useMemo(() => {
     for (let i = 0; i < list.length; i++) if (samePath(list[i].url, currentUrl)) return i
@@ -9786,9 +10031,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.13"
+    return v ? String(v) : "4.14"
   } catch (e) {
-    return "4.13"
+    return "4.14"
   }
 })()
 
@@ -10503,12 +10748,12 @@ function SettingsScreen() {
               clearAllCache()
               await Dialog.alert({
                 title: "已清除",
-                message: "章节、目录、书籍详情的缓存都清空了（内存 + 磁盘）。书架、阅读记录和阅读位置保留。",
+                message: "榜单、封面、章节、目录、书籍详情的缓存都清空了（内存 + 磁盘）。书架、阅读记录和阅读位置保留。",
               })
             })}
           />
           <Text font="caption2" foregroundStyle="secondaryLabel">
-            读过的章节会同时存在内存和磁盘上，退出脚本再进来也不用重新下载；这里把它们一起清掉，书架和读到哪里不受影响。
+            榜单、封面、读过的章节都会存在本地，退出脚本再进来也不用重新下载；这里把它们一起清掉，书架和读到哪里不受影响。
           </Text>
         </Section>
 

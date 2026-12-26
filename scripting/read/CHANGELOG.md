@@ -1,10 +1,14 @@
 # 更新日志
 
-## 这一版改了什么（4.13 · 首页封面恢复原尺寸 + 详情页统一）
+## 这一版改了什么（4.14 · 全套本地缓存）
+
+封面此前只有内存 LRU 40 张、榜单列表也只在内存，退出重进全要重新抓。这一版：封面落盘为文件（FileManager 全局探测，appGroupDocumentsDirectory/read-cover-cache/<refKey>.img，索引 cover.disk.index.v1 管 LRU，最多 300 张/30MB；loadCoverImage 先查磁盘解码，coverFetchOnce 下载后 writeAsBytes 落盘；全程容错，失败退回纯内存）；内存 LRU 40→80、下载并发 2→4、qdCoverSized 阈值 ≥80pt 才用 300（榜单 62pt 用 180）。榜单落盘（cache.rank.v1，留 24 页）；详情/目录留 4→20 本、章节 12→30 章、内存 store 30→60。过期口径 stale-while-revalidate：榜单 30 分钟、详情/目录 6 小时，过期先显示旧的、refreshInBackground 后台抓新（去重），抓完广播 CACHE_CH，榜单页（仅第一页）/详情页/目录页监听换数据；diskWrite 记录 ts、storePutAt 保留原始抓取时间。清除缓存一并清榜单与封面目录。待真机确认：FileManager 读写在真机是否正常（封面第二次打开是否秒出）、榜单秒出与后台刷新。
+
+## 上一版改了什么（4.13 · 首页封面恢复原尺寸 + 详情页统一）
 
 首页封面 172×248 恢复最初 216×312（起点 600 高清规格喂 3 倍屏 648px 基本够），上下留白一并恢复（封面上距 22、信息区上距 26）。书籍详情此前三种形态：榜单/搜索 NavigationLink 推页（导航栏+返回）、书架 openFav 与主页 openBook 用 Navigation.present fullScreen（BookModal 的 detent 被无视、真全屏）、书架点封面/阅读器/统计是大 sheet。这一版全部统一为 BookModal 大 sheet（large detent、24 圆角、自绘抓手）：榜单与搜索行改 Button + 根节点 sheet 状态，openFav/openBook 去掉 modalPresentationStyle。阅读器内详情的 minimalBar（只留收藏）是内容差异、保留。目录页仍在详情 sheet 的 NavigationStack 内推页。
 
-## 这一版改了什么（4.12 · 起点高清封面优先 + 主动补封面）
+## 更早（4.12 · 起点高清封面优先 + 主动补封面）
 
 101 封面是小图，首页放大必然糊。起点官方封面 bookcover.yuewen.com 地址末尾数字即宽度规格（/180→/600 高清）。这一版：qdCoverSized 按显示宽度取规格（≥120pt 用 600、≥56 用 300、其余 180）；pickCoverUrl 翻转优先级，作者核对一致的起点封面优先于 101 图；Cover 改候选链（起点高清→起点 300→101 原图）逐个 loadCoverImage，全挂才露文字封面。索引主动补全：主页打开 2.5 秒后 ensureQdCovers 当前书+收藏（最多 12 本），逐本经串行抓取引擎打开 m.qidian.com/so/<书名>.html 提取 /book/<bid> 链接，书名全等（titleKeyOf）且容器文本含作者才认（作者未知时须唯一全等），记入 qd.cover.v1 并广播 QD_COVER_CH，主页轮播与全站背景即时换图；搜不到记 qd.cover.miss.v1，7 天内不重试，页面没打开不记 miss。首页封面 156×225 放大回 172×248（600 规格喂 3 倍屏 516px 足够）；背景模糊图取 300 规格省流量。待真机确认：起点搜索页能否正常提取（反爬/页面结构）、600 规格是否可下。
 
