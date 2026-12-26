@@ -3600,6 +3600,8 @@ function enterBookCover(bookId: string, title: string, author: string, cover?: s
 const PAGE_VEIL: DynamicShapeStyle = { light: "rgba(255,255,255,0.5)", dark: "rgba(255,255,255,0.5)" }
 /** 浮层（目录 / 阅读设置 / 取色）里同样的模糊封面，但它们强制深色，字是白的，所以压黑纱 */
 const SHEET_VEIL: DynamicShapeStyle = { light: "rgba(0,0,0,0.58)", dark: "rgba(0,0,0,0.58)" }
+/** 主页的背景纱比全站再重一档：背景封面压得更淡，中间那张真封面才浮得出来，不糊成一团 */
+const HOME_VEIL: DynamicShapeStyle = { light: "rgba(255,255,255,0.62)", dark: "rgba(255,255,255,0.62)" }
 
 /** 整屏背景画布：底色 +（可选）垫底图 + 主图 + 白纱。
  *  PageBackground 和主页背景共用这一份，少两处各自手写 GeometryReader 的尺寸计算。 */
@@ -9601,9 +9603,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.10"
+    return v ? String(v) : "4.11"
   } catch (e) {
-    return "4.10"
+    return "4.11"
   }
 })()
 
@@ -10355,9 +10357,12 @@ function SettingsScreen() {
 
 const HOME_WEEK = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
 
-/* 主页封面的量：216×312（和 Apple Books 那张一致）。只有一张，不再有间距/环。 */
-const CARD_W = 216
-const CARD_H = 312
+/* 主页封面的量：156×225。只有一张，不再有间距/环。
+   原先照 Apple Books 给 216×312，但 101 的封面本身是小图（一两百像素宽），
+   在 3 倍屏上拉伸三四倍必然糊；缩到 156 宽，面积小一半，糊感弱很多，
+   再靠下面的阴影 + 描边 + 背景纱加重把封面从模糊背景里浮出来。 */
+const CARD_W = 156
+const CARD_H = 225
 
 /** 连续阅读天数：今天还没读就从昨天往前数 */
 function readStreakDays(): number {
@@ -10699,7 +10704,7 @@ function HomeCover(props: {
   const item = items[at]
 
   return (
-    <VStack spacing={0} padding={{ top: 22 }} frame={{ maxWidth: "infinity" }}>
+    <VStack spacing={0} padding={{ top: 30 }} frame={{ maxWidth: "infinity" }}>
       <ZStack
         alignment="center"
         frame={{ width: w, height: props.cardHeight }}
@@ -10756,14 +10761,43 @@ function HomeCover(props: {
             opacity={op}
             offset={{ x: 0, y: dy }}
           >
-            <Cover
-              title={item.bookTitle}
-              author={item.author}
-              width={props.cardWidth}
-              height={props.cardHeight}
-              url={item.cover}
-              flat={true}
-            />
+            <ZStack frame={{ width: props.cardWidth, height: props.cardHeight }}>
+              {/* 投影：这版运行时没有可用的 shadow / blur 修饰，用三层尺寸递减、透明度递增的
+                  圆角矩形向下错开叠，边缘一层层变淡，看起来就是柔和的落影 */}
+              <RoundedRectangle
+                cornerRadius={R.md + 6}
+                fill="rgba(0,0,0,0.10)"
+                frame={{ width: props.cardWidth - 18, height: props.cardHeight - 12 }}
+                offset={{ x: 0, y: 20 }}
+              />
+              <RoundedRectangle
+                cornerRadius={R.md + 3}
+                fill="rgba(0,0,0,0.12)"
+                frame={{ width: props.cardWidth - 9, height: props.cardHeight - 7 }}
+                offset={{ x: 0, y: 13 }}
+              />
+              <RoundedRectangle
+                cornerRadius={R.md}
+                fill="rgba(0,0,0,0.14)"
+                frame={{ width: props.cardWidth - 2, height: props.cardHeight - 2 }}
+                offset={{ x: 0, y: 7 }}
+              />
+              <Cover
+                title={item.bookTitle}
+                author={item.author}
+                width={props.cardWidth}
+                height={props.cardHeight}
+                url={item.cover}
+                flat={true}
+              />
+              {/* 发丝描边：封面边缘和模糊背景之间留一条亮线，轮廓立刻清楚 */}
+              <RoundedRectangle
+                cornerRadius={R.md}
+                fill="clear"
+                stroke={{ shapeStyle: "rgba(255,255,255,0.45)", strokeStyle: { lineWidth: 1 } }}
+                frame={{ width: props.cardWidth, height: props.cardHeight }}
+              />
+            </ZStack>
           </VStack>
         ) : null}
       </ZStack>
@@ -11071,7 +11105,7 @@ function HomeScreen() {
           >
             {/* 背景层：自己 ignoresSafeArea，按整屏宽高画，所以能顶到状态栏、也能铺到 Tab 栏底下。
                 外层 ZStack 有确定宽高，它才量得到「整屏」而不是「内容有多高」。 */}
-            <PhotoCanvas tone={pageTone} back={bgBack} photo={bgPhoto} fade={bgFade} url={bgPhoto ? "" : bgCover} />
+            <PhotoCanvas tone={pageTone} back={bgBack} photo={bgPhoto} fade={bgFade} url={bgPhoto ? "" : bgCover} veil={HOME_VEIL} />
 
             {!bookId ? (
               <VStack
@@ -11150,7 +11184,7 @@ function HomeScreen() {
                   <VStack
                     alignment="leading"
                     spacing={7}
-                    padding={{ top: 26 }}
+                    padding={{ top: 24 }}
                     frame={{ maxWidth: "infinity" }}
                     opacity={infoOpacity}
                     offset={{ x: 0, y: infoShift }}
