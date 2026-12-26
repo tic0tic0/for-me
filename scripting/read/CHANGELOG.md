@@ -1,10 +1,14 @@
 # 更新日志
 
-## 这一版改了什么（4.14 · 全套本地缓存）
+## 这一版改了什么（4.15 · 追更提醒 + 背景交叉淡）
+
+追更：follow.v1 存每本收藏的基准（总章数/最新章节/已看基准/检查时间）。checkFollowUpdates 走目录接口 JS_FOLLOW（ajax_novels/chapterlist，只回总章数+最新章节，不拉全目录），串行引擎排队、间隔 800ms；只查连载中（meta status 非全本）、6 小时节流、按最近阅读优先、自动一次 12 本/手动 24 本；首次建基准不标红。书架卡片「更新 N 章」胶囊 + 有更新排前，右上角手动检查按钮；主页信息区更新行；BookScreen 挂载与 openReader 时 markFollowSeen 清标记；设置「追更」开关 prefs.followAuto（默认开）。背景：PageBackground 此前 setPhoto 硬切，现与主页 swapBg 同款两层交叉淡（back 垫底 + fade easeOut 0.45，700ms 后撤垫图），进出非主页书背景平滑过渡。待真机确认：追更检查能否取到目录接口数据、标记与排序、背景交叉淡观感。
+
+## 上一版改了什么（4.14 · 全套本地缓存）
 
 封面此前只有内存 LRU 40 张、榜单列表也只在内存，退出重进全要重新抓。这一版：封面落盘为文件（FileManager 全局探测，appGroupDocumentsDirectory/read-cover-cache/<refKey>.img，索引 cover.disk.index.v1 管 LRU，最多 300 张/30MB；loadCoverImage 先查磁盘解码，coverFetchOnce 下载后 writeAsBytes 落盘；全程容错，失败退回纯内存）；内存 LRU 40→80、下载并发 2→4、qdCoverSized 阈值 ≥80pt 才用 300（榜单 62pt 用 180）。榜单落盘（cache.rank.v1，留 24 页）；详情/目录留 4→20 本、章节 12→30 章、内存 store 30→60。过期口径 stale-while-revalidate：榜单 30 分钟、详情/目录 6 小时，过期先显示旧的、refreshInBackground 后台抓新（去重），抓完广播 CACHE_CH，榜单页（仅第一页）/详情页/目录页监听换数据；diskWrite 记录 ts、storePutAt 保留原始抓取时间。清除缓存一并清榜单与封面目录。待真机确认：FileManager 读写在真机是否正常（封面第二次打开是否秒出）、榜单秒出与后台刷新。
 
-## 上一版改了什么（4.13 · 首页封面恢复原尺寸 + 详情页统一）
+## 更早（4.13 · 首页封面恢复原尺寸 + 详情页统一）
 
 首页封面 172×248 恢复最初 216×312（起点 600 高清规格喂 3 倍屏 648px 基本够），上下留白一并恢复（封面上距 22、信息区上距 26）。书籍详情此前三种形态：榜单/搜索 NavigationLink 推页（导航栏+返回）、书架 openFav 与主页 openBook 用 Navigation.present fullScreen（BookModal 的 detent 被无视、真全屏）、书架点封面/阅读器/统计是大 sheet。这一版全部统一为 BookModal 大 sheet（large detent、24 圆角、自绘抓手）：榜单与搜索行改 Button + 根节点 sheet 状态，openFav/openBook 去掉 modalPresentationStyle。阅读器内详情的 minimalBar（只留收藏）是内容差异、保留。目录页仍在详情 sheet 的 NavigationStack 内推页。
 

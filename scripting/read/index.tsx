@@ -1893,6 +1893,137 @@ function readFavs(): Fav[] {
   return out
 }
 
+/* ---- 追更提醒 ----
+ * 每本收藏记一份基准：上次确认时的总章数 / 最新章。后台查到总章数变多就标「更新 N 章」，
+ * 点开这本书（详情或正文）即视为看过，基准推进到最新章节、标记清除。
+ * 检查走站点的目录接口（和取目录同一个），一本一次轻请求，不逐本开详情页。 */
+type FollowRow = { count: number; latestUrl: string; latestTitle: string; seenCount: number; seenUrl: string; checkedAt: number }
+const FOLLOW_KEY = "follow.v1"
+const FOLLOW_TTL = 6 * 3600 * 1000
+const FOLLOW_CH = channel<[]>()
+
+function followAll(): Record<string, FollowRow> {
+  const raw = Storage.get<Record<string, FollowRow>>(FOLLOW_KEY)
+  return raw && typeof raw === "object" ? raw : {}
+}
+
+function followOf(bookId: string): FollowRow | null {
+  const row = followAll()[bookId]
+  return row && typeof row.count === "number" ? row : null
+}
+
+/** 有几章没看过的新更新；没基准 / 没更新都是 0 */
+function followNewCount(bookId: string): number {
+  const row = followOf(bookId)
+  if (!row || row.latestUrl === row.seenUrl) return 0
+  return Math.max(0, row.count - row.seenCount)
+}
+
+function followSave(bookId: string, row: FollowRow): void {
+  const all = followAll()
+  all[bookId] = row
+  Storage.set(FOLLOW_KEY, all)
+}
+
+/** 点开这本书 = 看过了：基准推进到最新章节，标记清除 */
+function markFollowSeen(bookId: string): void {
+  const row = followOf(bookId)
+  if (!row || (row.seenCount === row.count && row.seenUrl === row.latestUrl)) return
+  followSave(bookId, { ...row, seenCount: row.count, seenUrl: row.latestUrl })
+  FOLLOW_CH.emit()
+}
+
+const JS_FOLLOW = `
+let html = '';
+try {
+  const r = await fetch('/ajax_novels/chapterlist/__BOOK__.html', { credentials: 'include' });
+  if (r && r.ok) html = await r.text();
+} catch (e) { html = ''; }
+let count = 0; let url = ''; let title = '';
+if (html && html.length > 100) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const nodes = doc.querySelectorAll('li[data-num] a');
+  count = nodes.length;
+  if (count > 0) {
+    const last = nodes[count - 1];
+    url = last.getAttribute('href') || '';
+    title = (last.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+}
+return JSON.stringify({ count: count, url: url, title: title });
+`
+
+let followChecking = false
+/**
+ * 后台查收藏更新：连载中的书、6 小时内查过的不重复、最近读的优先、一次最多 12 本（手动 24 本）。
+ * 全部走串行抓取引擎排队，不跟正在看的榜单 / 正文抢；失败静默，下次再试。
+ */
+async function checkFollowUpdates(force: boolean): Promise<number> {
+  if (followChecking) return 0
+  if (!force && !prefs.followAuto) return 0
+  followChecking = true
+  let updated = 0
+  try {
+    const favs = sortFavsByRecent(readFavs(), readRecent())
+    const now = Date.now()
+    const due: Fav[] = []
+    for (let i = 0; i < favs.length; i++) {
+      const item = favs[i]
+      if (isDoneStatus(metaOf(item.bookId).status)) continue
+      const row = followOf(item.bookId)
+      if (!force && row && now - row.checkedAt < FOLLOW_TTL) continue
+      due.push(item)
+      if (due.length >= (force ? 24 : 12)) break
+    }
+    for (let i = 0; i < due.length; i++) {
+      const item = due[i]
+      const got = await serial(async () => {
+        const v = await getEngine()
+        const cur = await jsStr(v, "return location.href").catch(() => "")
+        if (cur.indexOf(BASE + "/") !== 0) await openPage(BASE + "/", "document.body")
+        const raw = await v.callAsyncJavaScript<string>(JS_FOLLOW.replace("__BOOK__", encodeURIComponent(item.bookId)))
+        try {
+          return JSON.parse(raw || "{}")
+        } catch (e) {
+          return null
+        }
+      }).catch(() => null)
+      if (!got || !got.count || !got.url) continue
+      const prev = followOf(item.bookId)
+      const latestUrl = abs(got.url)
+      if (!prev) {
+        // 第一次建基准：以当前最新章节为准，不一上来全书架飘红
+        followSave(item.bookId, {
+          count: got.count,
+          latestUrl: latestUrl,
+          latestTitle: toHans(got.title || ""),
+          seenCount: got.count,
+          seenUrl: latestUrl,
+          checkedAt: Date.now(),
+        })
+      } else {
+        const row: FollowRow = {
+          count: got.count,
+          latestUrl: latestUrl,
+          latestTitle: toHans(got.title || ""),
+          seenCount: Math.min(prev.seenCount, got.count),
+          seenUrl: prev.seenUrl,
+          checkedAt: Date.now(),
+        }
+        followSave(item.bookId, row)
+        if (followNewCount(item.bookId) > 0 && prev.latestUrl !== latestUrl) updated++
+      }
+      FOLLOW_CH.emit()
+      if (i + 1 < due.length) await new Promise(ok => setTimeout(ok, 800))
+    }
+  } catch (e) {
+    // 静默：没网 / 站点抽风都不打扰，下次打开再查
+  } finally {
+    followChecking = false
+  }
+  return updated
+}
+
 function isFav(bookId: string): boolean {
   const list = readFavs()
   for (let i = 0; i < list.length; i++) if (list[i].bookId === bookId) return true
@@ -3580,6 +3711,8 @@ type Prefs = {
   blockWords: string[]
   /** 每日阅读目标（分钟）：书架那颗「今日已经阅读」按它画一圈进度 */
   dailyGoal: number
+  /** 追更提醒：打开脚本时后台查收藏书有没有新章节 */
+  followAuto: boolean
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -3598,6 +3731,7 @@ const DEFAULT_PREFS: Prefs = {
   // 默认屏蔽词 = 现在这台机器上在用的去广告词，用户可以在设置里继续加自己的
   blockWords: DEFAULT_AD_WORDS.slice(),
   dailyGoal: 30,
+  followAuto: true,
 }
 /** 每日目标的可选档位（分钟） */
 const GOAL_MIN = 5
@@ -3633,6 +3767,7 @@ function loadPrefs(): Prefs {
     customPs: DEFAULT_PREFS.customPs,
     blockWords: DEFAULT_PREFS.blockWords.slice(),
     dailyGoal: DEFAULT_PREFS.dailyGoal,
+    followAuto: DEFAULT_PREFS.followAuto,
   }
   if (raw && typeof raw === "object") {
     out.fontSize = clampInt(raw.fontSize, FONT_MIN, FONT_MAX, out.fontSize)
@@ -3664,6 +3799,7 @@ function loadPrefs(): Prefs {
     // 老版本没有 blockWords：缺就用默认那套广告词；存过（哪怕是空数组）就尊重用户的删除
     if (Array.isArray(raw.blockWords)) out.blockWords = sanitizeBlockWords(raw.blockWords)
     out.dailyGoal = clampInt(raw.dailyGoal, GOAL_MIN, GOAL_MAX, out.dailyGoal)
+    if (typeof raw.followAuto === "boolean") out.followAuto = raw.followAuto
   }
   return out
 }
@@ -3704,6 +3840,7 @@ function setPrefs(patch: Partial<Prefs>): void {
     customPs: typeof patch.customPs === "string" ? patch.customPs.slice(0, 80) : prefs.customPs,
     blockWords: Array.isArray(patch.blockWords) ? sanitizeBlockWords(patch.blockWords) : prefs.blockWords,
     dailyGoal: clampInt(patch.dailyGoal === undefined ? prefs.dailyGoal : patch.dailyGoal, GOAL_MIN, GOAL_MAX, prefs.dailyGoal),
+    followAuto: typeof patch.followAuto === "boolean" ? patch.followAuto : prefs.followAuto,
   }
   Storage.set("reader.prefs", prefs)
   for (let i = 0; i < prefListeners.length; i++) prefListeners[i]()
@@ -3858,6 +3995,32 @@ function PhotoCanvas({
 function PageBackground({ veil }: { veil?: any }) {
   const prefs = usePrefs()
   const [photo, setPhoto] = useState<any>(BG_BAKE_LAST)
+  // 和主页背景同一套两层交叉淡：新图淡入、旧图垫底，进出书籍时背景不再「啪」地硬切
+  const [back, setBack] = useState<any>(null)
+  const [fade, setFade] = useState<number>(1)
+  const frontRef = useRef<any>(BG_BAKE_LAST)
+  const timersRef = useRef<any[]>([])
+  const swapPhoto = (img: any) => {
+    if (!img || img === frontRef.current) return
+    const prev = frontRef.current
+    frontRef.current = img
+    for (let i = 0; i < timersRef.current.length; i++) clearTimeout(timersRef.current[i])
+    timersRef.current = []
+    if (prev) {
+      setBack(prev)
+      setPhoto(img)
+      setFade(0)
+      timersRef.current.push(
+        setTimeout(() => {
+          withAnimation(Animation.easeOut(0.45), () => setFade(1))
+          timersRef.current.push(setTimeout(() => setBack(null), 700))
+        }, 20)
+      )
+      return
+    }
+    setPhoto(img)
+    setFade(1)
+  }
   useEffect(() => {
     let alive = true
     const sync = () => {
@@ -3877,11 +4040,11 @@ function PageBackground({ veil }: { veil?: any }) {
       // 已经烘过的那张直接换，不经过异步，少一帧旧图
       const hit = BG_BAKE_CACHE[cover]
       if (hit) {
-        setPhoto(hit)
+        swapPhoto(hit)
         return
       }
       bakeBlurPhoto(cover).then(img => {
-        if (alive && img) setPhoto(img)
+        if (alive && img) swapPhoto(img)
       })
     }
     sync()
@@ -3898,12 +4061,13 @@ function PageBackground({ veil }: { veil?: any }) {
       offLib()
       offCur()
       offQd()
+      for (let i = 0; i < timersRef.current.length; i++) clearTimeout(timersRef.current[i])
     }
   }, [])
   return (
     <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
       <Rectangle fill={pageStyleOf(prefs.pageKey)} ignoresSafeArea={true} allowsHitTesting={false} />
-      {photo ? <PhotoCanvas photo={photo} veil={veil} /> : null}
+      {photo ? <PhotoCanvas back={back} photo={photo} fade={fade} veil={veil} /> : null}
     </ZStack>
   )
 }
@@ -4598,6 +4762,7 @@ type ReaderArgs = {
 }
 
 async function openReader(args: ReaderArgs): Promise<void> {
+  markFollowSeen(args.bookId)
   if (!args.startUrl) {
     await Dialog.alert({ title: "无法打开", message: "这一章没有可用的链接。" })
     return
@@ -5064,6 +5229,7 @@ function BookScreen({
   useEffect(() => {
     tapHaptic()
     markOpened(bookId, seed && seed.title ? seed.title : "")
+    markFollowSeen(bookId)
   }, [])
   const [book, setBook] = useState<BookData | null>(null)
   useEffect(() => {
@@ -9528,6 +9694,7 @@ function ShelfRow({
   cover,
   readText,
   onCoverTap,
+  newCount,
 }: {
   title: string
   author?: string
@@ -9536,6 +9703,8 @@ function ShelfRow({
   intro?: string
   latest?: string
   cover?: string
+  /** 追更标记：有几章新更新，0 / 不传不显示 */
+  newCount?: number
   /** 右上角的累计阅读时长，空串 / 不传就不显示 */
   readText?: string
   /** 点封面单独走这个（进书籍详情）；不传则封面和整行一样 */
@@ -9577,6 +9746,13 @@ function ShelfRow({
           >
             {title}
           </Text>
+          {newCount && newCount > 0 ? (
+            <HStack spacing={0} padding={pad(8, 3)} background={accentColor()} clipShape={capsule()}>
+              <Text font="caption2" fontWeight="bold" foregroundStyle={onAccent()} lineLimit={1}>
+                {"更新 " + newCount + " 章"}
+              </Text>
+            </HStack>
+          ) : null}
           {/* 卡片右上角：这本书累计读了多久（不带图标） */}
           {readText ? (
             <Text font="caption2" fontWeight="medium" foregroundStyle="tertiaryLabel" lineLimit={1} monospacedDigit={true}>
@@ -9681,9 +9857,15 @@ function ShelfScreen() {
   }
   const reload = () => {
     const recs = readRecent()
-    setFavs(sortFavsByRecent(readFavs(), recs))
+    // 有更新的收藏排最前面（内部仍按最近打开），一眼看到哪本更了
+    const sorted = sortFavsByRecent(readFavs(), recs)
+    sorted.sort((a, b) => (followNewCount(b.bookId) > 0 ? 1 : 0) - (followNewCount(a.bookId) > 0 ? 1 : 0))
+    setFavs(sorted)
     setRecent(recs)
   }
+
+  // 后台查到更新（或标记被清除）时书架立刻重排重画
+  useEffect(() => FOLLOW_CH.on(reload), [])
 
   useEffect(() => {
     reload()
@@ -9863,6 +10045,7 @@ function ShelfScreen() {
                   cover={item.cover || meta.cover}
                   onCoverTap={() => openDetailFromCover(item.bookId, item.bookTitle)}
                   readText={readTimeLabel(readTimeOf(item.bookId))}
+                  newCount={followNewCount(item.bookId)}
                 />
               ),
             })
@@ -9940,6 +10123,23 @@ function ShelfScreen() {
           </Menu>,
         ],
         topBarTrailing: [
+          ...(mode === "fav" && favs.length > 0
+            ? [
+                <Button
+                  key="follow"
+                  title="检查更新"
+                  action={tap(async () => {
+                    const n = await checkFollowUpdates(true)
+                    reload()
+                    await Dialog.alert({
+                      title: n > 0 ? "有 " + n + " 本更新了" : "没有新更新",
+                      message: n > 0 ? "更新的书已经排到收藏最前面，卡片上有标记。" : "收藏里连载中的书都查过了，最新章节没有变化。",
+                    })
+                  })}
+                  foregroundStyle="secondaryLabel"
+                />,
+              ]
+            : []),
           ...(mode === "recent" && recent.length > 0
             ? [
                 <Button
@@ -10031,9 +10231,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.14"
+    return v ? String(v) : "4.15"
   } catch (e) {
-    return "4.14"
+    return "4.15"
   }
 })()
 
@@ -10636,6 +10836,22 @@ function SettingsScreen() {
             }}
             tint={accentColor()}
           />
+        </Section>
+
+        {/* 追更：收藏书的新章节提醒 */}
+        <Section title="追更" {...sectionGlass}>
+          <Toggle
+            title="自动检查更新"
+            value={prefs.followAuto}
+            onChanged={value => {
+              tapHaptic()
+              setPrefs({ followAuto: value })
+            }}
+            tint={accentColor()}
+          />
+          <Text font="caption2" foregroundStyle="secondaryLabel">
+            打开脚本时后台查收藏里连载中的书有没有新章节，有更新的在书架标「更新 N 章」并排到最前面。点开这本书后标记自动清除。书架右上角也能手动检查。
+          </Text>
         </Section>
 
         {/* 内容：屏蔽词不是排版，单独一组 */}
@@ -11465,6 +11681,16 @@ function HomeScreen() {
     })
   }, [])
 
+  // 打开主页停几秒后后台查追更（和补封面错开，别同时抢引擎）
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void checkFollowUpdates(false)
+    }, 4500)
+    return () => clearTimeout(timer)
+  }, [])
+
+  useEffect(() => FOLLOW_CH.on(bumpTick), [])
+
   // 章节索引加载完（或换到另一本）时，进度条沿缓动从当前长度填到新长度；
   // 章节还没读到（total 为 0）时先保持原样，避免先漏空再重填
   useEffect(() => {
@@ -11700,6 +11926,14 @@ function HomeScreen() {
                     <Text font="caption2" foregroundStyle="secondaryLabel" lineLimit={1} frame={{ maxWidth: "infinity", alignment: "leading" }}>
                       {total > 0 && index >= 0 ? "第 " + (index + 1) + " / " + total + " 章" : "章节索引加载中…"}
                     </Text>
+                    {followNewCount(bookId) > 0 ? (
+                      <HStack spacing={6} alignment="center" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+                        <Rectangle fill={accentColor()} frame={{ width: 7, height: 7 }} clipShape={capsule()} />
+                        <Text font="caption2" fontWeight="semibold" foregroundStyle={accentColor()} lineLimit={1}>
+                          {"更新 " + followNewCount(bookId) + " 章 · 最新 " + ((followOf(bookId) || ({} as FollowRow)).latestTitle || "")}
+                        </Text>
+                      </HStack>
+                    ) : null}
                   </VStack>
                 </VStack>
               </ScrollView>
