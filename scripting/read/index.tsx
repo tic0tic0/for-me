@@ -6536,7 +6536,16 @@ function ReaderHUD({
     return () => clearInterval(timer)
   }, [visible])
   const bookReadSec = readTimeOf(bookId)
-  const bookReadText = bookReadSec > 0 ? readTimeText(bookReadSec) : "刚开始读"
+  const bookReadText = bookReadSec > 0 ? "已读" + readTimeText(bookReadSec) : "刚开始读"
+  // 还剩约多久：按当前章节进度和本书已读时长等比估算（读得越久、进度越靠后越准）。
+  // 刚开书（进度太靠前）估算会飘，就不给数字，显示「还剩约 —」。
+  const progressFrac = total > 1 ? idx / (total - 1) : 1
+  const remainText =
+    !canNext && total > 0
+      ? "已到最后一章"
+      : bookReadSec > 0 && progressFrac >= 0.02
+        ? "还剩约" + readTimeText(Math.round((bookReadSec * (1 - progressFrac)) / progressFrac))
+        : "还剩约 —"
 
 
   const percent = total > 0 && index >= 0 ? ((index + 1) / total) * 100 : 0
@@ -6574,8 +6583,8 @@ function ReaderHUD({
       animation={fade}
     >
       {/* 顶栏只剩三个东西：返回 · 书名/章节名（点它进书籍详情）· 阅读设置。
-          底栏：左下是与右边等高的本书已读玻璃块（点开看本书统计），中间章序胶囊绝对居中
-          （单独一层对齐屏幕正中心，不受左右宽度影响），右边上下章只留符号圆钮、上一章叠在下一章上方。
+          底栏：中间上下叠两颗胶囊——上层章序（点它开目录），下层「已读 x · 还剩约 y」
+          （点它看本书统计），两颗都绝对居中；右边上下章只留符号圆钮、上一章叠在下一章上方，左下留空。
           整条都是浮在正文上的液态玻璃，不再有深色底条，也不放铺满全屏的点击层
           （工具栏开着时正文照样能滑）。 */}
 
@@ -6645,61 +6654,14 @@ function ReaderHUD({
         offset={{ x: 0, y: visible ? 0 : 170 }}
         animation={slide}
       >
-        {/* 目录胶囊单独一层绝对居中：左右两边多宽都不会把它推偏 */}
+        {/* 中间两颗胶囊单独一层绝对居中：右边圆钮多宽都不会把它们推偏 */}
         <ZStack
           alignment="bottom"
           padding={{ leading: 12, trailing: 12, bottom: bottomInset + 8 }}
           frame={{ maxWidth: "infinity" }}
         >
           <HStack spacing={0} alignment="bottom" frame={{ maxWidth: "infinity" }}>
-            {/* 左下：与右边两颗圆钮等高（44 + 10 + 44）的玻璃块，点开看本书统计 */}
-            <Button
-              buttonStyle="plain"
-              action={tap(() => {
-                onSheetOpen()
-                setShowBookStats(true)
-              })}
-              accessibilityLabel="本书阅读统计"
-              sheet={{
-                isPresented: showBookStats,
-                onChanged: (v: boolean) => {
-                  setShowBookStats(v)
-                  if (!v) onSheetClosed()
-                },
-                content: (
-                  <BookReadStatsSheet
-                    bookId={bookId}
-                    bookTitle={bookTitle}
-                    onClose={() => {
-                      setShowBookStats(false)
-                      onSheetClosed()
-                    }}
-                  />
-                ),
-              }}
-            >
-              <VStack
-                spacing={5}
-                alignment="leading"
-                padding={{ leading: 15, trailing: 12 }}
-                frame={{ width: 108, height: 98, alignment: "leading" }}
-                contentShape={rect(R.xl)}
-                glassEffect={glassTouch(rect(R.xl))}
-              >
-                <HStack spacing={4} alignment="center">
-                  <Image systemName="clock" font="caption2" fontWeight="semibold" foregroundStyle={dimInk} />
-                  <Text font="caption2" fontWeight="medium" foregroundStyle={dimInk} lineLimit={1}>
-                    本书已读
-                  </Text>
-                </HStack>
-                <Text font="subheadline" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
-                  {bookReadText}
-                </Text>
-              </VStack>
-            </Button>
-
             <Spacer />
-
             {/* 右下：上下章只留符号，两颗 44 圆形玻璃钮上下叠放 */}
             <VStack spacing={10} alignment="trailing">
               <Button buttonStyle="plain" disabled={!canPrev} action={tap(onPrev)} accessibilityLabel="上一章">
@@ -6727,38 +6689,87 @@ function ReaderHUD({
             </VStack>
           </HStack>
 
-          {/* 中间：章序胶囊，点它开目录。和左右同一条底线，水平严格居中 */}
-          <Button
-            buttonStyle="plain"
-            action={tap(() => {
-              onSheetOpen()
-              setShowChapters(true)
-            })}
-            accessibilityLabel="章节目录"
-            sheet={{
-              isPresented: showChapters,
-              onChanged: (v: boolean) => {
-                setShowChapters(v)
-                if (!v) onSheetClosed()
-              },
-              content: chapterSheet(() => {
-                setShowChapters(false)
-                onSheetClosed()
-              }),
-            }}
-          >
-            <HStack
-              frame={{ minHeight: 44 }}
-              padding={pad(14, 0)}
-              contentShape={capsule()}
-              glassEffect={glassTouch()}
-              alignment="center"
+          {/* 中间：上层章序胶囊（开目录），下层已读 / 还剩胶囊（看本书统计）。
+              两颗 44 高 + 间距 10，和右边两颗圆钮同高同底线 */}
+          <VStack spacing={10} alignment="center">
+            <Button
+              buttonStyle="plain"
+              action={tap(() => {
+                onSheetOpen()
+                setShowChapters(true)
+              })}
+              accessibilityLabel="章节目录"
+              sheet={{
+                isPresented: showChapters,
+                onChanged: (v: boolean) => {
+                  setShowChapters(v)
+                  if (!v) onSheetClosed()
+                },
+                content: chapterSheet(() => {
+                  setShowChapters(false)
+                  onSheetClosed()
+                }),
+              }}
             >
-              <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
-                {posLine}
-              </Text>
-            </HStack>
-          </Button>
+              <HStack
+                frame={{ minHeight: 44 }}
+                padding={pad(14, 0)}
+                contentShape={capsule()}
+                glassEffect={glassTouch()}
+                alignment="center"
+              >
+                <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
+                  {posLine}
+                </Text>
+              </HStack>
+            </Button>
+
+            <Button
+              buttonStyle="plain"
+              action={tap(() => {
+                onSheetOpen()
+                setShowBookStats(true)
+              })}
+              accessibilityLabel="本书阅读统计"
+              sheet={{
+                isPresented: showBookStats,
+                onChanged: (v: boolean) => {
+                  setShowBookStats(v)
+                  if (!v) onSheetClosed()
+                },
+                content: (
+                  <BookReadStatsSheet
+                    bookId={bookId}
+                    bookTitle={bookTitle}
+                    onClose={() => {
+                      setShowBookStats(false)
+                      onSheetClosed()
+                    }}
+                  />
+                ),
+              }}
+            >
+              <HStack
+                spacing={6}
+                frame={{ minHeight: 44 }}
+                padding={pad(14, 0)}
+                contentShape={capsule()}
+                glassEffect={glassTouch()}
+                alignment="center"
+              >
+                <Image systemName="clock" font="footnote" fontWeight="semibold" foregroundStyle={dimInk} />
+                <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
+                  {bookReadText}
+                </Text>
+                <Text font="footnote" foregroundStyle={dimInk}>
+                  ·
+                </Text>
+                <Text font="footnote" fontWeight="medium" foregroundStyle={dimInk} monospacedDigit={true} lineLimit={1}>
+                  {remainText}
+                </Text>
+              </HStack>
+            </Button>
+          </VStack>
         </ZStack>
       </VStack>
     </ZStack>
@@ -9313,17 +9324,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.1"
+    return v ? String(v) : "4.2"
   } catch (e) {
-    return "4.1"
+    return "4.2"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "阅读底栏再排：上下章只留上下箭头圆钮，目录胶囊绝对居中，左下角改成与右边等高的本书已读玻璃块"
+const THIS_VERSION_NOTE = "阅读底栏再排：中间上层章序胶囊、下层「已读 x · 还剩约 y」胶囊（点开看本书统计），左下玻璃块撤掉，右边上下箭头圆钮不变"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "4.1", t: "阅读底栏再排：上下章只留上下箭头圆钮，目录胶囊绝对居中，左下角改成与右边等高的本书已读玻璃块" },
   { v: "4.0", t: "阅读底栏改版：上一章移到下一章上方，左下角换成本书已读时长胶囊，点开看本书统计（累计 / 天数 / 单日最久 / 当月每日条）" },
   { v: "3.99", t: "稳定性优化：取数 / 搜索轮询改真实超时、封面下载防挂死、内存缓存改 LRU、链接与备份导入加校验" },
   { v: "3.98", t: "修章首下拉回上一章只落到章首（换章过渡的等待窗口把「落章末」标记清掉了）" },
