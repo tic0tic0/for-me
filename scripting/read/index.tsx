@@ -4617,6 +4617,8 @@ function RankingScreen() {
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string>("")
   const [tick, setTick] = useState<number>(0)
+  // 书籍详情统一走大 sheet（和书架点封面同一个 BookModal），不再推页
+  const [detailItem, setDetailItem] = useState<RankItem | null>(null)
 
   const pick = (nextType: string, nextCat: number, nextStatus: number) => {
     // 两套分类编号会串：切到另一套榜单时，认不出来的分类回落到「全部 / 全站」
@@ -4725,6 +4727,17 @@ function RankingScreen() {
           </Menu>,
         ],
       }}
+      sheet={{
+        isPresented: detailItem !== null,
+        onChanged: (v: boolean) => {
+          if (!v) setDetailItem(null)
+        },
+        content: detailItem ? (
+          <BookModal bookId={detailItem.id} seed={detailItem} onClose={() => setDetailItem(null)} />
+        ) : (
+          <Rectangle fill="clear" />
+        ),
+      }}
     >
       <PageBackground />
       <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
@@ -4751,17 +4764,17 @@ function RankingScreen() {
                   />
                 </Button>
               ) : (
-                <NavigationLink
+                <Button
                   key={item.id + ":" + index}
-                  destination={<BookScreen bookId={item.id} seed={item} />}
                   buttonStyle="plain"
+                  action={tap(() => setDetailItem(item))}
                 >
                   <RankRow
                     item={item}
                     rank={index + 1}
                     onReachEnd={index >= items.length - 3 ? loadMore : undefined}
                   />
-                </NavigationLink>
+                </Button>
               )
             )}
 
@@ -6825,7 +6838,8 @@ function BookModal({
   onClose?: () => void
   minimalBar?: boolean
 }) {
-  // 和章节目录抽屉同一个形态：中/大两档 sheet，自带下拉收起，不是 100% 全屏。
+  // 全站书籍详情的唯一形态：large 一档 sheet + 24 圆角 + 自绘抓手下拉收起。
+  // 榜单/搜索/书架/主页/阅读器/统计所有入口都走这里，大小格式一致。
   // 系统导航栏在里面不画（BookScreen 的 modal 分支把 toolbar 隐了），标题由页面内容自己给。
   // 从书架用 openFav 走 Navigation.present 进来时没有外面给的关闭动作，退回 useDismiss。
   const dismissSelf = Navigation.useDismiss()
@@ -8735,6 +8749,8 @@ function SearchScreen() {
   const [items, setItems] = useState<SearchItem[]>([])
   const [error, setError] = useState<string>("")
   const [ran, setRan] = useState<boolean>(false)
+  // 书籍详情统一走大 sheet（和书架点封面同一个 BookModal），不再推页
+  const [detailSeed, setDetailSeed] = useState<RankItem | null>(null)
   // 搜索框交回系统（navigationBarDrawer），这里只管它显不显示
   const [searchShown, setSearchShown] = useState<boolean>(true)
   // 收起搜索（点系统搜索框的取消 / 离开这一页）就把词和结果清干净，
@@ -8779,7 +8795,22 @@ function SearchScreen() {
   }, [])
 
   return (
-    <ZStack alignment="top" navigationTitle="搜索" navigationBarTitleDisplayMode="inline">
+    <ZStack
+      alignment="top"
+      navigationTitle="搜索"
+      navigationBarTitleDisplayMode="inline"
+      sheet={{
+        isPresented: detailSeed !== null,
+        onChanged: (v: boolean) => {
+          if (!v) setDetailSeed(null)
+        },
+        content: detailSeed ? (
+          <BookModal bookId={detailSeed.id} seed={detailSeed} onClose={() => setDetailSeed(null)} />
+        ) : (
+          <Rectangle fill="clear" />
+        ),
+      }}
+    >
       <PageBackground />
       <VStack
         spacing={0}
@@ -8825,25 +8856,22 @@ function SearchScreen() {
             ) : null}
 
             {items.map((item, index) => (
-              <NavigationLink
+              <Button
                 key={item.id + ":" + index}
-                destination={
-                  <BookScreen
-                    bookId={item.id}
-                    seed={{
-                      id: item.id,
-                      title: item.title,
-                      author: item.author,
-                      status: item.status,
-                      cat: item.cat,
-                      intro: item.intro,
-                      latest: item.latest,
-                      latestUrl: "",
-                      cover: item.cover,
-                    }}
-                  />
-                }
                 buttonStyle="plain"
+                action={tap(() =>
+                  setDetailSeed({
+                    id: item.id,
+                    title: item.title,
+                    author: item.author,
+                    status: item.status,
+                    cat: item.cat,
+                    intro: item.intro,
+                    latest: item.latest,
+                    latestUrl: "",
+                    cover: item.cover,
+                  })
+                )}
               >
                 <RankRow
                   item={{
@@ -8859,7 +8887,7 @@ function SearchScreen() {
                   }}
                   rank={0}
                 />
-              </NavigationLink>
+              </Button>
             ))}
           </VStack>
         </ScrollView>
@@ -9439,6 +9467,7 @@ function ShelfScreen() {
       return
     }
     try {
+      // 详情统一大 sheet 形态，不再全屏推
       await Navigation.present({
         element: (
           <BookModal
@@ -9454,7 +9483,6 @@ function ShelfScreen() {
             }}
           />
         ),
-        modalPresentationStyle: "fullScreen",
       })
       reload()
     } catch (e) {
@@ -9758,9 +9786,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.12"
+    return v ? String(v) : "4.13"
   } catch (e) {
-    return "4.12"
+    return "4.13"
   }
 })()
 
@@ -10512,12 +10540,11 @@ function SettingsScreen() {
 
 const HOME_WEEK = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
 
-/* 主页封面的量：172×248。只有一张，不再有间距/环。
-   原先照 Apple Books 给 216×312，但 101 的封面本身是小图，拉伸必然糊；
-   现在优先用起点 600 规格高清封面（172pt 在 3 倍屏上要 516 像素，600 喂得饱），
-   没补到起点封面的书仍是 101 小图，172 宽也不至于糊得太厉害。 */
-const CARD_W = 172
-const CARD_H = 248
+/* 主页封面的量：216×312（最初照 Apple Books 给的尺寸）。只有一张，不再有间距/环。
+   中间因为 101 小图放大糊缩小过两档，现在优先用起点 600 规格高清封面，
+   216pt 在 3 倍屏上要 648 像素，600 规格基本喂得饱，恢复原尺寸。 */
+const CARD_W = 216
+const CARD_H = 312
 
 /** 连续阅读天数：今天还没读就从昨天往前数 */
 function readStreakDays(): number {
@@ -10864,7 +10891,7 @@ function HomeCover(props: {
   const item = items[at]
 
   return (
-    <VStack spacing={0} padding={{ top: 30 }} frame={{ maxWidth: "infinity" }}>
+    <VStack spacing={0} padding={{ top: 22 }} frame={{ maxWidth: "infinity" }}>
       <ZStack
         alignment="center"
         frame={{ width: w, height: props.cardHeight }}
@@ -11227,6 +11254,7 @@ function HomeScreen() {
           cover,
         })
       } else {
+        // 详情统一大 sheet 形态，不再全屏推
         await Navigation.present({
           element: (
             <BookModal
@@ -11242,7 +11270,6 @@ function HomeScreen() {
               }}
             />
           ),
-          modalPresentationStyle: "fullScreen",
         })
       }
     } catch (e) {
@@ -11361,7 +11388,7 @@ function HomeScreen() {
                   <VStack
                     alignment="leading"
                     spacing={7}
-                    padding={{ top: 24 }}
+                    padding={{ top: 26 }}
                     frame={{ maxWidth: "infinity" }}
                     opacity={infoOpacity}
                     offset={{ x: 0, y: infoShift }}
