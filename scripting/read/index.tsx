@@ -6536,16 +6536,19 @@ function ReaderHUD({
     return () => clearInterval(timer)
   }, [visible])
   const bookReadSec = readTimeOf(bookId)
-  const bookReadText = bookReadSec > 0 ? "已读" + readTimeText(bookReadSec) : "刚开始读"
-  // 还剩约多久：按当前章节进度和本书已读时长等比估算（读得越久、进度越靠后越准）。
-  // 刚开书（进度太靠前）估算会飘，就不给数字，显示「还剩约 —」。
+  // 胶囊上只精确到小时：满 1 小时四舍五入到整小时，不足 1 小时才显示分钟
+  const hourApproxText = (sec: number) =>
+    sec >= 3600 ? Math.round(sec / 3600) + "小时" : Math.max(1, Math.round(sec / 60)) + "分钟"
+  const bookReadText = bookReadSec > 0 ? "已读" + hourApproxText(bookReadSec) : "刚开始读"
+  // 还需约多久：按当前章节进度和本书已读时长等比估算（读得越久、进度越靠后越准）。
+  // 刚开书（进度太靠前）估算会飘，就不给数字，显示「还需约 —」。
   const progressFrac = total > 1 && index > 0 ? index / (total - 1) : 0
   const remainText =
     !canNext && total > 0
       ? "已到最后一章"
       : bookReadSec > 0 && progressFrac >= 0.02
-        ? "还剩约" + readTimeText(Math.round((bookReadSec * (1 - progressFrac)) / progressFrac))
-        : "还剩约 —"
+        ? "还需约" + hourApproxText(Math.round((bookReadSec * (1 - progressFrac)) / progressFrac))
+        : "还需约 —"
 
 
   const percent = total > 0 && index >= 0 ? ((index + 1) / total) * 100 : 0
@@ -6583,7 +6586,7 @@ function ReaderHUD({
       animation={fade}
     >
       {/* 顶栏只剩三个东西：返回 · 书名/章节名（点它进书籍详情）· 阅读设置。
-          底栏：中间上下叠两颗胶囊——上层章序（点它开目录），下层「已读 x · 还剩约 y」
+          底栏：中间上下叠两颗胶囊——上层章序（点它开目录），下层「已读 x · 还需约 y」
           （点它看本书统计），两颗都绝对居中；右边上下章只留符号圆钮、上一章叠在下一章上方，左下留空。
           整条都是浮在正文上的液态玻璃，不再有深色底条，也不放铺满全屏的点击层
           （工具栏开着时正文照样能滑）。 */}
@@ -6757,7 +6760,6 @@ function ReaderHUD({
                 glassEffect={glassTouch()}
                 alignment="center"
               >
-                <Image systemName="clock" font="footnote" fontWeight="semibold" foregroundStyle={dimInk} />
                 <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
                   {bookReadText}
                 </Text>
@@ -9324,17 +9326,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.3"
+    return v ? String(v) : "4.4"
   } catch (e) {
-    return "4.3"
+    return "4.4"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "紧急修复 4.2 工具栏呼不出来：还剩时长估算里用了不存在的变量名，工具栏一渲染就报错"
+const THIS_VERSION_NOTE = "底栏时长胶囊：「还剩」改「还需」，已读 / 还需只精确到小时（不足 1 小时显示分钟），去掉时钟图标"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "4.3", t: "紧急修复 4.2 工具栏呼不出来：还剩时长估算里用了不存在的变量名，工具栏一渲染就报错" },
   { v: "4.2", t: "阅读底栏再排：中间上层章序胶囊、下层「已读 x · 还剩约 y」胶囊（点开看本书统计），左下玻璃块撤掉，右边上下箭头圆钮不变" },
   { v: "4.1", t: "阅读底栏再排：上下章只留上下箭头圆钮，目录胶囊绝对居中，左下角改成与右边等高的本书已读玻璃块" },
   { v: "4.0", t: "阅读底栏改版：上一章移到下一章上方，左下角换成本书已读时长胶囊，点开看本书统计（累计 / 天数 / 单日最久 / 当月每日条）" },

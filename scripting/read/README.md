@@ -6,11 +6,16 @@
 
 ## 安装
 
-用 Scripting App 打开 `read-4.3.scripting` 导入即可。源码就是同目录的 `index.tsx` + `script.json`；仓库里只存源码，打包文件在本目录运行 `python3 package.py` 生成（把 `index.tsx`、`script.json` 和拼回更新日志的完整 `README.md` 压成 zip 并改后缀为 `.scripting`）。
+用 Scripting App 打开 `read-4.4.scripting` 导入即可。源码就是同目录的 `index.tsx` + `script.json`；仓库里只存源码，打包文件在本目录运行 `python3 package.py` 生成（把 `index.tsx`、`script.json` 和拼回更新日志的完整 `README.md` 压成 zip 并改后缀为 `.scripting`）。
 
 > 注意：Scripting 按脚本名区分 Storage。脚本名保持「阅读」不变，覆盖安装不会丢收藏 / 进度 / 统计。
 
-## 这一版改了什么（4.3 · 紧急修复）
+## 这一版改了什么（4.4 · 时长胶囊文案）
+
+- 「还剩约」改成「还需约」；已读 / 还需都只精确到小时（四舍五入），不足 1 小时才显示分钟，如「已读4小时 · 还需约3小时」。
+- 去掉已读前面的时钟图标。
+
+## 上一版改了什么（4.3 · 紧急修复）
 
 - 修复 4.2 阅读界面工具栏呼不出来：还剩时长估算里误用了不存在的变量名，工具栏一渲染就报错。底栏布局与 4.2 相同。
 
