@@ -6539,7 +6539,7 @@ function ReaderHUD({
   const bookReadText = bookReadSec > 0 ? "已读" + readTimeText(bookReadSec) : "刚开始读"
   // 还剩约多久：按当前章节进度和本书已读时长等比估算（读得越久、进度越靠后越准）。
   // 刚开书（进度太靠前）估算会飘，就不给数字，显示「还剩约 —」。
-  const progressFrac = total > 1 ? idx / (total - 1) : 1
+  const progressFrac = total > 1 && index > 0 ? index / (total - 1) : 0
   const remainText =
     !canNext && total > 0
       ? "已到最后一章"
@@ -9324,17 +9324,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.2"
+    return v ? String(v) : "4.3"
   } catch (e) {
-    return "4.2"
+    return "4.3"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "阅读底栏再排：中间上层章序胶囊、下层「已读 x · 还剩约 y」胶囊（点开看本书统计），左下玻璃块撤掉，右边上下箭头圆钮不变"
+const THIS_VERSION_NOTE = "紧急修复 4.2 工具栏呼不出来：还剩时长估算里用了不存在的变量名，工具栏一渲染就报错"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "4.2", t: "阅读底栏再排：中间上层章序胶囊、下层「已读 x · 还剩约 y」胶囊（点开看本书统计），左下玻璃块撤掉，右边上下箭头圆钮不变" },
   { v: "4.1", t: "阅读底栏再排：上下章只留上下箭头圆钮，目录胶囊绝对居中，左下角改成与右边等高的本书已读玻璃块" },
   { v: "4.0", t: "阅读底栏改版：上一章移到下一章上方，左下角换成本书已读时长胶囊，点开看本书统计（累计 / 天数 / 单日最久 / 当月每日条）" },
   { v: "3.99", t: "稳定性优化：取数 / 搜索轮询改真实超时、封面下载防挂死、内存缓存改 LRU、链接与备份导入加校验" },
