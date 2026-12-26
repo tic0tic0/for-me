@@ -2192,6 +2192,83 @@ function readTimeLabel(seconds: number): string {
   return t ? "已经阅读 " + t : ""
 }
 
+/* ---- 本书阅读统计（阅读页左下角胶囊点开的那张卡） ----
+ * 累计时长走 read.time 这本总账（最全）；阅读天数 / 开始日 / 单日最久 / 每日条
+ * 走逐本逐日账。两本账的口径可能差一点（逐日账是后来才开始记的），
+ * 所以「当月合计」可能略小于累计时长，这是正常的，不强行对齐。 */
+type BookDayEntry = { day: string; sec: number }
+
+function bookReadStats(bookId: string): {
+  totalSec: number
+  days: number
+  firstDay: string
+  lastDay: string
+  bestDay: string
+  bestSec: number
+  monthKey: string
+  monthSec: number
+  monthMaxSec: number
+  monthEntries: BookDayEntry[]
+} {
+  const row = readBookDayStore()[bookId] || {}
+  const entries: BookDayEntry[] = Object.keys(row)
+    .sort()
+    .map((day) => ({ day: day, sec: row[day] || 0 }))
+    .filter((e) => e.sec > 0)
+  let bestDay = ""
+  let bestSec = 0
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].sec > bestSec) {
+      bestSec = entries[i].sec
+      bestDay = entries[i].day
+    }
+  }
+  const lastDay = entries.length > 0 ? entries[entries.length - 1].day : ""
+  // 每日条展示「最近读过的那个月」：正在读就是本月，隔月打开也不会是一片空白
+  const monthKey = lastDay ? lastDay.slice(0, 7) : dayStamp().slice(0, 7)
+  const monthEntries = entries.filter((e) => e.day.slice(0, 7) === monthKey).reverse()
+  let monthSec = 0
+  let monthMaxSec = 0
+  for (let i = 0; i < monthEntries.length; i++) {
+    monthSec += monthEntries[i].sec
+    if (monthEntries[i].sec > monthMaxSec) monthMaxSec = monthEntries[i].sec
+  }
+  return {
+    totalSec: readTimeOf(bookId),
+    days: entries.length,
+    firstDay: entries.length > 0 ? entries[0].day : "",
+    lastDay: lastDay,
+    bestDay: bestDay,
+    bestSec: bestSec,
+    monthKey: monthKey,
+    monthSec: monthSec,
+    monthMaxSec: monthMaxSec,
+    monthEntries: monthEntries,
+  }
+}
+
+/** "2026-12-20" → "12月20日"；跨年时带上年份，免得和今年的混 */
+function dayLabelCN(day: string): string {
+  const parts = String(day || "").split("-")
+  if (parts.length !== 3) return ""
+  const y = Number(parts[0])
+  const label = Number(parts[1]) + "月" + Number(parts[2]) + "日"
+  return y && y !== new Date().getFullYear() ? y + "年" + label : label
+}
+
+/** 上次阅读离今天几天：「今天」/「昨天」/「4天前」 */
+function relativeDayText(day: string): string {
+  const parts = String(day || "").split("-")
+  if (parts.length !== 3) return ""
+  const then = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const diff = Math.round((today.getTime() - then.getTime()) / 86400000)
+  if (diff <= 0) return "今天"
+  if (diff === 1) return "昨天"
+  return diff + "天前"
+}
+
 /* ----------------------------- 作者补全 ----------------------------- */
 /**
  * 站点的老毛病：书籍详情页（还有目录页）对一批书都把 author 写成「佚名」，
@@ -6354,6 +6431,7 @@ function ReaderBody({
 
       <ReaderHUD
           visible={hudVisible}
+          bookId={bookId}
           bookTitle={bookTitle}
           chapterTitle={chapter ? punctOf(chapter.title) : punctOf(startTitle)}
           insets={insets}
@@ -6405,6 +6483,7 @@ function BookModal({
 
 function ReaderHUD({
   visible,
+  bookId,
   bookTitle,
   chapterTitle,
   insets,
@@ -6422,6 +6501,7 @@ function ReaderHUD({
   onSheetClosed,
 }: {
   visible: boolean
+  bookId: string
   bookTitle: string
   chapterTitle: string
   insets: Insets
@@ -6446,6 +6526,17 @@ function ReaderHUD({
   const dimInk = cssColor(String(theme.dim))
   const [showChapters, setShowChapters] = useState<boolean>(false)
   const [showSettings, setShowSettings] = useState<boolean>(false)
+  const [showBookStats, setShowBookStats] = useState<boolean>(false)
+  // 本书已读时长胶囊：计时每 20 秒落一次盘，HUD 开着时跟着刷一次，
+  // 不然胶囊上的数字会停在呼出工具栏那一刻。收起时停表，沉浸阅读零开销。
+  const [, setStatsTick] = useState<number>(0)
+  useEffect(() => {
+    if (!visible) return
+    const timer = setInterval(() => setStatsTick((n) => n + 1), READ_TICK_MS)
+    return () => clearInterval(timer)
+  }, [visible])
+  const bookReadSec = readTimeOf(bookId)
+  const bookReadText = bookReadSec > 0 ? "已读 " + readTimeText(bookReadSec) : "刚开始读"
 
 
   const percent = total > 0 && index >= 0 ? ((index + 1) / total) * 100 : 0
@@ -6483,7 +6574,8 @@ function ReaderHUD({
       animation={fade}
     >
       {/* 顶栏只剩三个东西：返回 · 书名/章节名（点它进书籍详情）· 阅读设置。
-          底栏三个：上一章 · 章序百分比（点它开目录）· 下一章。
+          底栏：左下是本书已读时长胶囊（点开看本书统计），中间章序百分比（点它开目录），
+          右边上一章叠在下一章上方。单手握持时拇指在右下，换章不用横跨屏幕。
           整条都是浮在正文上的液态玻璃，不再有深色底条，也不放铺满全屏的点击层
           （工具栏开着时正文照样能滑）。 */}
 
@@ -6550,27 +6642,51 @@ function ReaderHUD({
         spacing={0}
         frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "bottom" }}
         zIndex={2}
-        offset={{ x: 0, y: visible ? 0 : 120 }}
+        offset={{ x: 0, y: visible ? 0 : 170 }}
         animation={slide}
       >
         <HStack
           spacing={10}
-          alignment="center"
+          alignment="bottom"
           padding={{ leading: 12, trailing: 12, bottom: bottomInset + 8 }}
           frame={{ maxWidth: "infinity" }}
         >
-          <Button buttonStyle="plain" disabled={!canPrev} action={tap(onPrev)} accessibilityLabel="上一章">
+          {/* 左下：本书已读时长。点开是本书统计卡（累计 / 天数 / 单日最久 / 当月每日条） */}
+          <Button
+            buttonStyle="plain"
+            action={tap(() => {
+              onSheetOpen()
+              setShowBookStats(true)
+            })}
+            accessibilityLabel="本书阅读统计"
+            sheet={{
+              isPresented: showBookStats,
+              onChanged: (v: boolean) => {
+                setShowBookStats(v)
+                if (!v) onSheetClosed()
+              },
+              content: (
+                <BookReadStatsSheet
+                  bookId={bookId}
+                  bookTitle={bookTitle}
+                  onClose={() => {
+                    setShowBookStats(false)
+                    onSheetClosed()
+                  }}
+                />
+              ),
+            }}
+          >
             <HStack
-              spacing={4}
+              spacing={5}
               frame={{ minHeight: 44 }}
-              padding={pad(14, 0)}
+              padding={pad(13, 0)}
               contentShape={capsule()}
               glassEffect={glassTouch()}
-              opacity={canPrev ? 1 : 0.45}
             >
-              <Image systemName="chevron.left" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
-              <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} lineLimit={1}>
-                上一章
+              <Image systemName="clock" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
+              <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} monospacedDigit={true} lineLimit={1}>
+                {bookReadText}
               </Text>
             </HStack>
           </Button>
@@ -6596,7 +6712,7 @@ function ReaderHUD({
             >
               <HStack
                 frame={{ minHeight: 44 }}
-                padding={pad(16, 0)}
+                padding={pad(14, 0)}
                 contentShape={capsule()}
                 glassEffect={glassTouch()}
                 alignment="center"
@@ -6607,22 +6723,234 @@ function ReaderHUD({
               </HStack>
             </Button>
           </HStack>
-          <Button buttonStyle="plain" disabled={!canNext} action={tap(onNext)} accessibilityLabel="下一章">
-            <HStack
-              spacing={4}
-              frame={{ minHeight: 44 }}
-              padding={pad(14, 0)}
-              contentShape={capsule()}
-              glassEffect={glassTouch()}
-              opacity={canNext ? 1 : 0.45}
-            >
-              <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} lineLimit={1}>
-                下一章
-              </Text>
-              <Image systemName="chevron.right" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
-            </HStack>
-          </Button>
+          {/* 右下：上一章叠在下一章上方，下一章和左 / 中两颗胶囊同一条底线 */}
+          <VStack spacing={10} alignment="trailing">
+            <Button buttonStyle="plain" disabled={!canPrev} action={tap(onPrev)} accessibilityLabel="上一章">
+              <HStack
+                spacing={4}
+                frame={{ minHeight: 44 }}
+                padding={pad(13, 0)}
+                contentShape={capsule()}
+                glassEffect={glassTouch()}
+                opacity={canPrev ? 1 : 0.45}
+              >
+                <Image systemName="chevron.up" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
+                <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} lineLimit={1}>
+                  上一章
+                </Text>
+              </HStack>
+            </Button>
+            <Button buttonStyle="plain" disabled={!canNext} action={tap(onNext)} accessibilityLabel="下一章">
+              <HStack
+                spacing={4}
+                frame={{ minHeight: 44 }}
+                padding={pad(13, 0)}
+                contentShape={capsule()}
+                glassEffect={glassTouch()}
+                opacity={canNext ? 1 : 0.45}
+              >
+                <Text font="footnote" fontWeight="semibold" foregroundStyle={ink} lineLimit={1}>
+                  下一章
+                </Text>
+                <Image systemName="chevron.right" font="footnote" fontWeight="semibold" foregroundStyle={ink} />
+              </HStack>
+            </Button>
+          </VStack>
         </HStack>
+      </VStack>
+    </ZStack>
+  )
+}
+
+/* -------------------------------------------------------------------------
+ * 本书阅读统计卡：阅读页左下角时长胶囊点开
+ * 版式照用户给的参考图：累计时长 / 阅读天数并排，单日最久在下，
+ * 再下面是当月每日一条横条（新的在上）。外壳和目录 / 设置抽屉同一套：
+ * 系统 sheet 底 + 模糊封面 + 液态玻璃卡，不自绘底色、不抢系统圆角。
+ * ------------------------------------------------------------------------- */
+
+/** 统计卡里的大号时长：「4小时 7分钟」，数字大、单位小，和参考图一个排法 */
+function StatBigDuration({ sec }: { sec: number }) {
+  const hm = hourMinuteOf(sec)
+  return (
+    <HStack spacing={3} alignment="bottom">
+      {hm.h > 0 ? (
+        <>
+          <Text font={34} fontWeight="bold" foregroundStyle="label" lineLimit={1} monospacedDigit={true}>
+            {String(hm.h)}
+          </Text>
+          <Text font="footnote" foregroundStyle="secondaryLabel" padding={{ bottom: 6 }}>
+            小时
+          </Text>
+        </>
+      ) : null}
+      <Text
+        font={34}
+        fontWeight="bold"
+        foregroundStyle="label"
+        lineLimit={1}
+        monospacedDigit={true}
+        padding={{ leading: hm.h > 0 ? 3 : 0 }}
+      >
+        {String(hm.m)}
+      </Text>
+      <Text font="footnote" foregroundStyle="secondaryLabel" padding={{ bottom: 6 }}>
+        分钟
+      </Text>
+    </HStack>
+  )
+}
+
+/** 当月每日横条：底槽是强调色的浅色版，填充按当月最久那天等比；
+ *  太短的条给一个最小宽度，保证「22日 · 3分钟」塞得进去、读得清 */
+function BookDayBar({ entry, maxSec, width }: { entry: BookDayEntry; maxSec: number; width: number; key?: any }) {
+  const ratio = maxSec > 0 ? entry.sec / maxSec : 0
+  const fillW = Math.max(124, Math.min(width, Math.round(width * ratio)))
+  const dayNum = Number(entry.day.slice(8, 10)) + "日"
+  const span = shortSpanText(entry.sec)
+  const wide = fillW >= 190
+  return (
+    <ZStack alignment="leading" frame={{ width: width, height: 44 }}>
+      <Rectangle fill={accentSoft()} frame={{ width: width, height: 44 }} clipShape={rect(12)} />
+      <Rectangle fill={accentColor()} frame={{ width: fillW, height: 44 }} clipShape={rect(12)} />
+      <HStack spacing={8} alignment="center" padding={{ horizontal: 14 }} frame={{ width: fillW, height: 44 }}>
+        <Text font="footnote" fontWeight="semibold" foregroundStyle={onAccent()} lineLimit={1} monospacedDigit={true}>
+          {wide ? dayNum : dayNum + " · " + span}
+        </Text>
+        {wide ? <Spacer /> : null}
+        {wide ? (
+          <Text font="footnote" fontWeight="semibold" foregroundStyle={onAccent()} lineLimit={1} monospacedDigit={true}>
+            {span}
+          </Text>
+        ) : null}
+      </HStack>
+    </ZStack>
+  )
+}
+
+function BookReadStatsSheet({
+  bookId,
+  bookTitle,
+  onClose,
+}: {
+  bookId: string
+  bookTitle: string
+  onClose: () => void
+}) {
+  const stats = bookReadStats(bookId)
+  const monthNum = Number(stats.monthKey.slice(5, 7))
+  const monthYear = Number(stats.monthKey.slice(0, 4))
+  const monthTitle =
+    (monthYear && monthYear !== new Date().getFullYear() ? monthYear + "年" : "") +
+    monthNum +
+    "月 · " +
+    shortSpanText(stats.monthSec)
+  return (
+    <ZStack
+      frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      environments={{ colorScheme: "dark" }}
+      preferredColorScheme="dark"
+      presentationBackground={SHEET_BG}
+      ignoresSafeArea={{ edges: "bottom" }}
+      presentationDetents={["medium"]}
+      presentationContentInteraction="scrolls"
+      presentationDragIndicator="visible"
+    >
+      <PageBackground veil={SHEET_VEIL} />
+      <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+        <HStack
+          spacing={10}
+          alignment="center"
+          padding={{ top: 16, horizontal: 20, bottom: 10 }}
+          contentShape="rect"
+          onDragGesture={swipeDownClose(onClose, 36, 600, 80)}
+        >
+          <VStack spacing={2} alignment="leading">
+            <Text font="headline" fontWeight="bold" foregroundStyle="label">
+              本书阅读
+            </Text>
+            <Text font="caption2" foregroundStyle="secondaryLabel" lineLimit={1}>
+              {bookTitle}
+            </Text>
+          </VStack>
+          <Spacer />
+        </HStack>
+
+        {/* 横条宽度要在滚动区外面量好再传进去，滚动区里不放 GeometryReader
+            （和阅读统计页同一个坑：会把内容高度量成视口高，上下滑不动） */}
+        <GeometryReader frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+          {(box: any) => {
+            const bs = box && box.size ? box.size : { width: 0, height: 0 }
+            const colW = Math.max(1, Number(bs.width) || 0)
+            const colH = Math.max(1, Number(bs.height) || 0)
+            // 页面左右各 16 边距，卡片内边距 18，横条可用宽度再减 36
+            const barW = Math.max(1, colW - 32 - 36)
+            return (
+              <ScrollView frame={{ width: colW, height: colH }}>
+                <VStack spacing={0} padding={{ top: 6, horizontal: 16, bottom: 28 }} frame={{ maxWidth: "infinity" }}>
+                  <VStack spacing={20} padding={18} {...glass(rect(R.xl))} frame={{ maxWidth: "infinity" }}>
+                    <HStack spacing={16} alignment="top" frame={{ maxWidth: "infinity" }}>
+                      <VStack spacing={6} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+                        <Text font="caption" foregroundStyle="secondaryLabel">
+                          累计时长
+                        </Text>
+                        <StatBigDuration sec={stats.totalSec} />
+                        <Text font="caption" foregroundStyle="tertiaryLabel" lineLimit={1}>
+                          {stats.firstDay ? dayLabelCN(stats.firstDay) + "开始阅读" : "暂无逐日记录"}
+                        </Text>
+                      </VStack>
+                      <VStack spacing={6} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+                        <Text font="caption" foregroundStyle="secondaryLabel">
+                          阅读天数
+                        </Text>
+                        <HStack spacing={3} alignment="bottom">
+                          <Text font={34} fontWeight="bold" foregroundStyle="label" lineLimit={1} monospacedDigit={true}>
+                            {stats.days > 0 ? String(stats.days) : "—"}
+                          </Text>
+                          {stats.days > 0 ? (
+                            <Text font="footnote" foregroundStyle="secondaryLabel" padding={{ bottom: 6 }}>
+                              天
+                            </Text>
+                          ) : null}
+                        </HStack>
+                        <Text font="caption" foregroundStyle="tertiaryLabel" lineLimit={1}>
+                          {stats.lastDay ? "上次阅读 · " + relativeDayText(stats.lastDay) : "还没开始计时"}
+                        </Text>
+                      </VStack>
+                    </HStack>
+
+                    <VStack spacing={6} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+                      <Text font="caption" foregroundStyle="secondaryLabel">
+                        单日阅读最久
+                      </Text>
+                      <StatBigDuration sec={stats.bestSec} />
+                      <Text font="caption" foregroundStyle="tertiaryLabel" lineLimit={1}>
+                        {stats.bestDay ? dayLabelCN(stats.bestDay) : "暂无逐日记录"}
+                      </Text>
+                    </VStack>
+
+                    <Divider />
+
+                    <VStack spacing={10} alignment="leading" frame={{ maxWidth: "infinity" }}>
+                      <Text font="footnote" fontWeight="medium" foregroundStyle="secondaryLabel">
+                        {monthTitle}
+                      </Text>
+                      {stats.monthEntries.length > 0 ? (
+                        stats.monthEntries.map((entry) => (
+                          <BookDayBar key={entry.day} entry={entry} maxSec={stats.monthMaxSec} width={barW} />
+                        ))
+                      ) : (
+                        <Text font="caption" foregroundStyle="tertiaryLabel">
+                          这个月还没有阅读记录
+                        </Text>
+                      )}
+                    </VStack>
+                  </VStack>
+                </VStack>
+              </ScrollView>
+            )
+          }}
+        </GeometryReader>
       </VStack>
     </ZStack>
   )
@@ -8982,17 +9310,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "3.99"
+    return v ? String(v) : "4.0"
   } catch (e) {
-    return "3.99"
+    return "4.0"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "稳定性优化：取数 / 搜索轮询改真实超时、封面下载防挂死、内存缓存改 LRU、链接与备份导入加校验"
+const THIS_VERSION_NOTE = "阅读底栏改版：上一章移到下一章上方，左下角换成本书已读时长胶囊，点开看本书统计（累计 / 天数 / 单日最久 / 当月每日条）"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "3.99", t: "稳定性优化：取数 / 搜索轮询改真实超时、封面下载防挂死、内存缓存改 LRU、链接与备份导入加校验" },
   { v: "3.98", t: "修章首下拉回上一章只落到章首（换章过渡的等待窗口把「落章末」标记清掉了）" },
   { v: "3.97", t: "修 3.96 换完章白屏：换章过渡改成纸面遮罩" },
   { v: "3.96", t: "换章过渡（第一版给 WebView 设了 opacity，换完章白屏）" },
