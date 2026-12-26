@@ -2069,20 +2069,6 @@ function findRecent(bookId: string): Recent | null {
   return null
 }
 
-/** 只是点开过书籍详情：记一条没有章节地址的，排到「最近」最前面 */
-function markOpened(bookId: string, bookTitle: string): void {
-  if (!bookId) return
-  const all: Recent[] = Storage.get<Recent[]>("recent") || []
-  let old: Recent | null = null
-  for (let i = 0; i < all.length; i++) if (all[i] && all[i].bookId === bookId) old = all[i]
-  const entry: Recent = old
-    ? { ...old, ts: Date.now(), bookTitle: old.bookTitle || bookTitle }
-    : { bookId: bookId, bookTitle: bookTitle || "这本书", chapterUrl: "", chapterTitle: "", ts: Date.now() }
-  const list: Recent[] = [entry]
-  for (let i = 0; i < all.length; i++) if (all[i] && all[i].bookId !== bookId) list.push(all[i])
-  Storage.set("recent", list.slice(0, 12))
-}
-
 /* ----------------------------- 阅读时长统计 ----------------------------- */
 /**
  * 每本书累计读了多久：进正文就开始计时，切后台 / 退出时结算，
@@ -4544,8 +4530,12 @@ function Cover({
     return null
   }
   const [link, setLink] = useState<string>(candidates[0] || "")
-  // 内存位图：任何地方显示过一次封面，这里就有；主页切书直接用，不用再下载、也不会先露文字封面
-  const [bm, setBm] = useState<any>(bitmap || firstCached())
+  // 内存位图绑定「候选链」身份：列表重排时行组件可能被复用给另一本书，
+  // 旧位图只在候选链没变时才显示，绝不串图（此前书架重排后头两本封面会变成同一张）
+  const candKey = candidates.join("|")
+  const [bmState, setBmState] = useState<{ key: string; img: any }>({ key: candKey, img: bitmap || firstCached() })
+  const bm = bmState.key === candKey ? bmState.img : null
+  const setBm = (img: any) => setBmState({ key: candKey, img: img })
   // "ok" = 真封面，"bad" = 站点占位图，"" = 还没验过
   const [kind, setKind] = useState<string>(link ? coverKindOf(link) : "")
   const [broken, setBroken] = useState<boolean>(false)
@@ -4920,7 +4910,7 @@ function RankRow({
     <FadeIn delay={Math.min(Math.max(rank - 1, 0), 8) * 30} rise={5}>
     <ZStack alignment="topTrailing">
       <HStack spacing={10} alignment="center" padding={10} background={CARD_BG} clipShape={rect(R.lg)} frame={{ maxWidth: "infinity" }}>
-      <Cover title={item.title} author={item.author} width={62} height={86} url={item.cover} />
+      <Cover key={"rank-cover:" + item.title + ":" + (item.cover || "")} title={item.title} author={item.author} width={62} height={86} url={item.cover} />
       <VStack
         alignment="leading"
         spacing={4}
@@ -5255,15 +5245,13 @@ function BookScreen({
   const dismissSelf = Navigation.useDismiss()
   const closeSelf = onClose ? onClose : dismissSelf
   // 从榜单 / 搜索 / 书架点进来时补一次轻震动（列表行是 NavigationLink，没有 action 可包）
-  // 顺手记进「最近」：只点开详情、还没读的书也要排进去
+  // 注意：只点开详情不记「最近」——收藏排序只认真正读过的书（进度由 remember 写）
   useEffect(() => {
     tapHaptic()
-    markOpened(bookId, seed && seed.title ? seed.title : "")
     markFollowSeen(bookId)
   }, [])
   const [book, setBook] = useState<BookData | null>(null)
   useEffect(() => {
-    if (book && book.title) markOpened(bookId, book.title)
     // 进书就换全站模糊背景（只有已收藏的书才换）
     if (book) enterBookCover(bookId, book.title || "", book.author || "", book.cover || "", 1000)
   }, [book])
@@ -9767,10 +9755,10 @@ function ShelfRow({
     >
       {onCoverTap ? (
         <Button buttonStyle="plain" action={tap(onCoverTap)} accessibilityLabel="书籍详情">
-          <Cover title={title} author={author} width={62} height={86} url={cover} />
+          <Cover key={"shelf-cover:" + title + ":" + (cover || "")} title={title} author={author} width={62} height={86} url={cover} />
         </Button>
       ) : (
-        <Cover title={title} author={author} width={62} height={86} url={cover} />
+        <Cover key={"shelf-cover:" + title + ":" + (cover || "")} title={title} author={author} width={62} height={86} url={cover} />
       )}
       <VStack
         alignment="leading"
@@ -9871,6 +9859,8 @@ function ShelfRow({
 function sortFavsByRecent(list: Fav[], recs: Recent[]): Fav[] {
   const pos: Record<string, number> = {}
   for (let i = 0; i < recs.length; i++) {
+    // 只认真正读过的（带章节地址）；只点开过详情的空记录不参与排序
+    if (!recs[i].chapterUrl) continue
     const id = recs[i].bookId
     if (pos[id] === undefined) pos[id] = i
   }
@@ -10279,9 +10269,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.16"
+    return v ? String(v) : "4.17"
   } catch (e) {
-    return "4.16"
+    return "4.17"
   }
 })()
 
