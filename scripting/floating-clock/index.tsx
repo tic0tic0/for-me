@@ -1,5 +1,5 @@
 /**
- * 悬浮时钟 · Scripting 脚本 v1.5
+ * 悬浮时钟 · Scripting 脚本 v1.6
  * ---------------------------------------------------------------
  * 给凌晨抢美团券用的悬浮时钟，只显示时间，不做倒计时。
  *
@@ -65,6 +65,7 @@ declare const SharedAudioSession: any
 declare const AVAssetWriter: any
 declare const AVAssetWriterInput: any
 declare const MediaTime: any
+declare const FileManager: any
 
 /* ==========================================================================
  * 一、设计令牌（照截图：浅蓝紫柔和渐变底 + 玻璃卡 + 选中浅蓝描边）
@@ -748,7 +749,7 @@ async function generateClockVideo(startTs: number): Promise<string> {
   const width = Math.round(first.width * scale) - (Math.round(first.width * scale) % 2)
   const height = Math.round(first.height * scale) - (Math.round(first.height * scale) % 2)
   // 每次用新文件名：AVAssetWriter 写已存在的文件会直接失败（1.3 卡死留下的残文件就是坑）
-  const path = "/tmp/floating-clock-" + Date.now() + ".mp4"
+  const path = String(FileManager.temporaryDirectory).replace(/\/$/, "") + "/floating-clock-" + Date.now() + ".mp4"
   const writer = new AVAssetWriter(path, "mp4")
   const videoInput = AVAssetWriterInput.video({
     width: width,
