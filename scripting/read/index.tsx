@@ -4601,6 +4601,16 @@ function Cover({
   }, [direct, alt, width])
 
   const pic = bitmap || bm
+  // 封面淡入：首帧就有图（缓存命中）直接显示不播动画；下载到达的才 0.25 秒淡入，
+  // 榜单 / 书架一排封面不再此起彼伏地「啪」地冒出来
+  const [coverFade, setCoverFade] = useState<number>(pic ? 1 : 0)
+  useEffect(() => {
+    if (!pic || coverFade === 1) return
+    const timer = setTimeout(() => {
+      withAnimation(Animation.easeOut(0.25), () => setCoverFade(1))
+    }, 20)
+    return () => clearTimeout(timer)
+  }, [pic])
   // 图片先照常异步加载（opacity 0 藏着），验明是真封面再露出来：
   // 这样永远不会闪一下站点的灰色占位图，等结果的时间也已经被图片下载盖住了。
   const showPhoto = link.length > 0 && kind === "ok" && !broken
@@ -4613,7 +4623,7 @@ function Cover({
         </Text>
       ) : null}
       {pic ? (
-        <Image image={pic} resizable={true} scaleToFill={true} frame={{ width, height }} />
+        <Image image={pic} resizable={true} scaleToFill={true} frame={{ width, height }} opacity={coverFade} />
       ) : link.length > 0 ? (
         <Image
           imageUrl={link}
@@ -4625,6 +4635,23 @@ function Cover({
         />
       ) : null}
     </ZStack>
+  )
+}
+
+/** 内容出现时的克制淡入：透明度 + 轻微上浮，delay 只给列表前几行错开一点。
+ *  只动 opacity / offset，不动布局，长列表滚动时也不会拖沓。 */
+function FadeIn({ children, delay = 0, rise = 6 }: { children: any; delay?: number; rise?: number }) {
+  const [on, setOn] = useState<boolean>(false)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      withAnimation(Animation.easeOut(0.3), () => setOn(true))
+    }, 20 + delay)
+    return () => clearTimeout(timer)
+  }, [])
+  return (
+    <VStack spacing={0} frame={{ maxWidth: "infinity" }} opacity={on ? 1 : 0} offset={{ x: 0, y: on ? 0 : rise }}>
+      {children}
+    </VStack>
   )
 }
 
@@ -4677,6 +4704,7 @@ function GhostLabel({
         font="subheadline"
         fontWeight="semibold"
         foregroundStyle={filled ? onAccent() : "label"}
+        animation={{ animation: Animation.spring({ duration: 0.35, bounce: 0.35 }), value: icon }}
       />
       <Text font="subheadline" fontWeight="semibold" foregroundStyle={filled ? onAccent() : "label"} lineLimit={1}>
         {title}
@@ -4889,6 +4917,7 @@ function RankRow({
   // 行内自己订阅偏好：换统一色时 no.1/2/3 立刻换色，不用先切一次榜单
   usePrefs()
   return (
+    <FadeIn delay={Math.min(Math.max(rank - 1, 0), 8) * 30} rise={5}>
     <ZStack alignment="topTrailing">
       <HStack spacing={10} alignment="center" padding={10} background={CARD_BG} clipShape={rect(R.lg)} frame={{ maxWidth: "infinity" }}>
       <Cover title={item.title} author={item.author} width={62} height={86} url={item.cover} />
@@ -4981,6 +5010,7 @@ function RankRow({
         </Text>
       ) : null}
     </ZStack>
+    </FadeIn>
   )
 }
 
@@ -5418,7 +5448,7 @@ function BookScreen({
                 icon={fav ? "heart.fill" : "heart"}
                 onTap={() => {
                   toggleFav(bookId, title, author, cover)
-                  setFav(!fav)
+                  withAnimation(Animation.spring({ duration: 0.35, bounce: 0.35 }), () => setFav(!fav))
                 }}
               />
             </HStack>
@@ -5442,7 +5472,7 @@ function BookScreen({
                 accessibilityLabel={fav ? "取消收藏" : "收藏"}
                 action={tap(() => {
                   toggleFav(bookId, title, author, cover)
-                  setFav(!fav)
+                  withAnimation(Animation.spring({ duration: 0.35, bounce: 0.35 }), () => setFav(!fav))
                 })}
               >
                 <GhostLabel title={fav ? "已收藏" : "收藏"} icon={fav ? "heart.fill" : "heart"} />
@@ -5463,18 +5493,24 @@ function BookScreen({
           {!loading && error ? <ErrorBlock message={error} onRetry={() => setTick(tick + 1)} /> : null}
 
           {intro ? (
+            <FadeIn>
             <Card>
               <VStack alignment="leading" spacing={8}>
                 <SectionTitle text="简介" />
                 <Text font="subheadline" foregroundStyle="secondaryLabel" lineSpacing={4} lineLimit={expanded ? undefined : 5}>
                   {flat(intro)}
                 </Text>
-                <Chip text={expanded ? "收起" : "展开全部"} onTap={() => setExpanded(!expanded)} />
+                <Chip
+                  text={expanded ? "收起" : "展开全部"}
+                  onTap={() => withAnimation(Animation.easeOut(0.3), () => setExpanded(!expanded))}
+                />
               </VStack>
             </Card>
+            </FadeIn>
           ) : null}
 
           {book && book.chapters.length > 0 ? (
+            <FadeIn delay={60}>
             <Card>
               <VStack alignment="leading" spacing={0}>
                 <SectionTitle text="最近更新" detail={book.status} />
@@ -5496,6 +5532,7 @@ function BookScreen({
                 ))}
               </VStack>
             </Card>
+            </FadeIn>
           ) : null}
           </VStack>
         </ScrollView>
@@ -8842,6 +8879,10 @@ function ReadStatsScreen({ onClose }: { onClose: () => void }) {
                           height: item.sec > 0 ? Math.max(3, Math.round(126 * (item.sec / peak))) : 0,
                         }}
                         clipShape={capsule()}
+                        animation={{
+                          animation: Animation.easeOut(0.35),
+                          value: tab + ":" + offset + ":" + (sel === null ? -1 : sel),
+                        }}
                       />
                     </VStack>
                   ))}
@@ -9715,6 +9756,7 @@ function ShelfRow({
   const catText = flat(cat || "")
   const done = isDoneStatus(st)
   return (
+    <FadeIn rise={5}>
     <HStack
       spacing={10}
       alignment="center"
@@ -9747,11 +9789,13 @@ function ShelfRow({
             {title}
           </Text>
           {newCount && newCount > 0 ? (
+            <FadeIn rise={0}>
             <HStack spacing={0} padding={pad(8, 3)} background={accentColor()} clipShape={capsule()}>
               <Text font="caption2" fontWeight="bold" foregroundStyle={onAccent()} lineLimit={1}>
                 {"更新 " + newCount + " 章"}
               </Text>
             </HStack>
+            </FadeIn>
           ) : null}
           {/* 卡片右上角：这本书累计读了多久（不带图标） */}
           {readText ? (
@@ -9814,6 +9858,7 @@ function ShelfRow({
         ) : null}
       </VStack>
     </HStack>
+    </FadeIn>
   )
 }
 
@@ -9860,8 +9905,11 @@ function ShelfScreen() {
     // 有更新的收藏排最前面（内部仍按最近打开），一眼看到哪本更了
     const sorted = sortFavsByRecent(readFavs(), recs)
     sorted.sort((a, b) => (followNewCount(b.bookId) > 0 ? 1 : 0) - (followNewCount(a.bookId) > 0 ? 1 : 0))
-    setFavs(sorted)
-    setRecent(recs)
+    // 带动画重排：查到更新的书滑到前面，而不是瞬间跳位
+    withAnimation(Animation.easeOut(0.35), () => {
+      setFavs(sorted)
+      setRecent(recs)
+    })
   }
 
   // 后台查到更新（或标记被清除）时书架立刻重排重画
@@ -10031,7 +10079,7 @@ function ShelfScreen() {
             const rec = findRecent(item.bookId)
             const meta = metaOf(item.bookId)
             return cardRow({
-              rowKey: "fav:" + item.bookId + ":" + index,
+              rowKey: "fav:" + item.bookId,
               onDelete: () => dropFav(item),
               onOpen: () => openFav(item),
               children: (
@@ -10078,7 +10126,7 @@ function ShelfScreen() {
             const meta = metaOf(item.bookId)
             const faved = isFav(item.bookId)
             return cardRow({
-              rowKey: "recent:" + item.bookId + ":" + index,
+              rowKey: "recent:" + item.bookId,
               // 左滑多一颗收藏（排在删除前面）：已收藏的这颗变成「取消收藏」
               extra: [
                 <Button
@@ -10231,9 +10279,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.15"
+    return v ? String(v) : "4.16"
   } catch (e) {
-    return "4.15"
+    return "4.16"
   }
 })()
 
@@ -11229,6 +11277,7 @@ function HomeCover(props: {
   const [op, setOp] = useState<number>(1)
   // 淡入时从下面浮几个点上来，看起来才像"换了一本"而不是硬切
   const [dy, setDy] = useState<number>(0)
+  const [pressed, setPressed] = useState<boolean>(false)
   const idRef = useRef<string | null>(curBookId)
   idRef.current = curBookId
   const axisRef = useRef<string>("")
@@ -11374,8 +11423,9 @@ function HomeCover(props: {
           },
         }}
         simultaneousGesture={
-          DragGesture({ minDistance: 4 })
+          DragGesture({ minDistance: 0 })
             .onChanged((g: any) => {
+              if (!pressed) withAnimation(Animation.easeOut(0.15), () => setPressed(true))
               if (n < 2) return
               const tr = g && g.translation ? g.translation : { width: 0, height: 0 }
               const tx = Number(tr.width) || 0
@@ -11397,6 +11447,7 @@ function HomeCover(props: {
               turn2(tx < 0 ? 1 : -1)
             })
             .onEnded(() => {
+              withAnimation(Animation.spring({ duration: 0.3, bounce: 0.25 }), () => setPressed(false))
               axisRef.current = ""
               firedRef.current = false
             })
@@ -11406,8 +11457,8 @@ function HomeCover(props: {
           <VStack
             spacing={0}
             frame={{ width: props.cardWidth, height: props.cardHeight }}
-            opacity={op}
-            offset={{ x: 0, y: dy }}
+            opacity={op * (pressed ? 0.92 : 1)}
+            offset={{ x: 0, y: dy + (pressed ? 3 : 0) }}
           >
             <ZStack frame={{ width: props.cardWidth, height: props.cardHeight }}>
               {/* 投影：这版运行时没有可用的 shadow / blur 修饰，用三层尺寸递减、透明度递增的
