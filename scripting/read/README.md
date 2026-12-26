@@ -6,11 +6,15 @@
 
 ## 安装
 
-用 Scripting App 打开 `read-4.7.scripting` 导入即可。源码就是同目录的 `index.tsx` + `script.json`；仓库里只存源码，打包文件在本目录运行 `python3 package.py` 生成（把 `index.tsx`、`script.json` 和拼回更新日志的完整 `README.md` 压成 zip 并改后缀为 `.scripting`）。
+用 Scripting App 打开 `read-4.8.scripting` 导入即可。源码就是同目录的 `index.tsx` + `script.json`；仓库里只存源码，打包文件在本目录运行 `python3 package.py` 生成（把 `index.tsx`、`script.json` 和拼回更新日志的完整 `README.md` 压成 zip 并改后缀为 `.scripting`）。
 
 > 注意：Scripting 按脚本名区分 Storage。脚本名保持「阅读」不变，覆盖安装不会丢收藏 / 进度 / 统计。
 
-## 这一版改了什么（4.7 · 抽屉跟手拖动）
+## 这一版改了什么（4.8 · 书架点封面进详情）
+
+- 书架「收藏 / 最近」点封面进入书籍详情页（和正文里呼出的详情同一个 sheet）；点卡片其它位置照旧续读上次章节。
+
+## 上一版改了什么（4.7 · 抽屉跟手拖动）
 
 - 目录、本书统计抽屉去掉标题栏上的自定义「下拉关闭」手势。它会抢走系统抽屉的跟手拖动，变成一拉就整张收走、停不住；现在和阅读设置一样，下拉时整张抽屉跟着手指走，能悬停，拖回去能取消。
 

@@ -8937,6 +8937,7 @@ function ShelfRow({
   latest,
   cover,
   readText,
+  onCoverTap,
 }: {
   title: string
   author?: string
@@ -8947,6 +8948,8 @@ function ShelfRow({
   cover?: string
   /** 右上角的累计阅读时长，空串 / 不传就不显示 */
   readText?: string
+  /** 点封面单独走这个（进书籍详情）；不传则封面和整行一样 */
+  onCoverTap?: () => void
 }) {
   // 和榜单 / 搜索完全一套的「作者 · 分类 · 连载/全本」：状态只认状态词，分类单独一格
   const st = statusWord(status)
@@ -8961,7 +8964,13 @@ function ShelfRow({
       clipShape={rect(R.lg)}
       frame={{ maxWidth: "infinity" }}
     >
-      <Cover title={title} author={author} width={62} height={86} url={cover} />
+      {onCoverTap ? (
+        <Button buttonStyle="plain" action={tap(onCoverTap)} accessibilityLabel="书籍详情">
+          <Cover title={title} author={author} width={62} height={86} url={cover} />
+        </Button>
+      ) : (
+        <Cover title={title} author={author} width={62} height={86} url={cover} />
+      )}
       <VStack
         alignment="leading"
         spacing={4}
@@ -9074,6 +9083,12 @@ function ShelfScreen() {
   const [mode, setMode] = useState<string>("fav")
   // 最近里点开的书籍详情：走 sheet（和正文里呼出的详情同一个 BookModal）
   const [detailItem, setDetailItem] = useState<Recent | null>(null)
+  // 点封面进详情时，整行点击可能跟着一起触发：记个时间戳，400ms 内的整行点击忽略
+  const coverTapAtRef = useRef<number>(0)
+  const openDetailFromCover = (bookId: string, bookTitle: string) => {
+    coverTapAtRef.current = Date.now()
+    setDetailItem({ bookId: bookId, bookTitle: bookTitle, chapterUrl: "", chapterTitle: "", ts: Date.now() })
+  }
   const reload = () => {
     const recs = readRecent()
     setFavs(sortFavsByRecent(readFavs(), recs))
@@ -9207,6 +9222,7 @@ function ShelfScreen() {
         actions: [<Button key="del" title="删除" role="destructive" action={opts.onDelete} />, ...(opts.extra || [])],
       }}
       onTapGesture={() => {
+        if (Date.now() - coverTapAtRef.current < 400) return
         tapHaptic()
         opts.onOpen()
       }}
@@ -9255,6 +9271,7 @@ function ShelfScreen() {
                   intro={meta.intro}
                   latest={rec ? rec.chapterTitle : ""}
                   cover={item.cover || meta.cover}
+                  onCoverTap={() => openDetailFromCover(item.bookId, item.bookTitle)}
                   readText={readTimeLabel(readTimeOf(item.bookId))}
                 />
               ),
@@ -9311,6 +9328,7 @@ function ShelfScreen() {
                   intro={meta.intro}
                   latest={item.chapterTitle}
                   cover={meta.cover}
+                  onCoverTap={() => openDetailFromCover(item.bookId, item.bookTitle)}
                   readText={readTimeLabel(readTimeOf(item.bookId))}
                 />
               ),
@@ -9423,17 +9441,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.7"
+    return v ? String(v) : "4.8"
   } catch (e) {
-    return "4.7"
+    return "4.8"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "目录 / 本书统计抽屉去掉标题栏自定义下拉关闭，恢复系统跟手拖动（能悬停、拖回去取消），和阅读设置一致"
+const THIS_VERSION_NOTE = "书架点封面进书籍详情（收藏 / 最近都一样），点卡片其它位置照旧续读"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "4.7", t: "目录 / 本书统计抽屉去掉标题栏自定义下拉关闭，恢复系统跟手拖动（能悬停、拖回去取消），和阅读设置一致" },
   { v: "4.6", t: "计时改活跃口径：3 分钟无滚动 / 点按自动暂停，抽屉打开暂停；还需改用最近章节时长中位数估算" },
   { v: "4.5", t: "底栏时长胶囊：已读精确到分钟，还需只精确到小时（不足 1 小时显示分钟）" },
   { v: "4.4", t: "底栏时长胶囊：「还剩」改「还需」，已读 / 还需只精确到小时（不足 1 小时显示分钟），去掉时钟图标" },
