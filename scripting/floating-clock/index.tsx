@@ -1,5 +1,5 @@
 /**
- * 悬浮时钟 · Scripting 脚本 v1.4
+ * 悬浮时钟 · Scripting 脚本 v1.5
  * ---------------------------------------------------------------
  * 给凌晨抢美团券用的悬浮时钟，只显示时间，不做倒计时。
  *
@@ -726,7 +726,7 @@ const PIP_STATE = { status: "未开启" }
  */
 const VIDEO_SECONDS = 120
 const VIDEO_FPS = 10
-const VIDEO_PATH = "/tmp/floating-clock.mp4"
+
 
 const PIP_HOST: {
   player: any
@@ -744,9 +744,12 @@ async function generateClockVideo(startTs: number): Promise<string> {
   if (!capture) throw new Error("帧生成器未就绪")
   const first = await capture(startTs)
   if (!first) throw new Error("截图失败")
-  const width = Math.round(first.width) - (Math.round(first.width) % 2)
-  const height = Math.round(first.height) - (Math.round(first.height) % 2)
-  const writer = new AVAssetWriter(VIDEO_PATH, "mp4")
+  const scale = Number(first.scale) || 1
+  const width = Math.round(first.width * scale) - (Math.round(first.width * scale) % 2)
+  const height = Math.round(first.height * scale) - (Math.round(first.height * scale) % 2)
+  // 每次用新文件名：AVAssetWriter 写已存在的文件会直接失败（1.3 卡死留下的残文件就是坑）
+  const path = "/tmp/floating-clock-" + Date.now() + ".mp4"
+  const writer = new AVAssetWriter(path, "mp4")
   const videoInput = AVAssetWriterInput.video({
     width: width,
     height: height,
@@ -755,9 +758,15 @@ async function generateClockVideo(startTs: number): Promise<string> {
     bitRate: 1200000,
   })
   const audioInput = AVAssetWriterInput.audio({ sampleRate: 44100, channels: 1, codec: "aac" })
+  try {
+    ;(videoInput as any).expectsMediaDataInRealTime = false
+    ;(audioInput as any).expectsMediaDataInRealTime = false
+  } catch (e) {}
   writer.add(videoInput)
   writer.add(audioInput)
-  writer.startWriting()
+  if (!writer.startWriting()) {
+    throw new Error("写入器启动失败 " + String(writer.status) + " " + String(writer.error ?? ""))
+  }
   writer.startSession(MediaTime.zero())
   const totalFrames = VIDEO_SECONDS * VIDEO_FPS
   for (let i = 0; i < totalFrames; i++) {
@@ -769,7 +778,7 @@ async function generateClockVideo(startTs: number): Promise<string> {
       await sleep(20)
       appended = videoInput.appendVideoFrame(image, time)
     }
-    if (!appended) throw new Error("视频帧写入卡住（第 " + i + " 帧）")
+    if (!appended) throw new Error("视频帧写入卡住（第 " + i + " 帧，" + width + "x" + height + "，状态 " + String(writer.status) + " " + String(writer.error ?? "") + "）")
     if (i % 20 === 0) {
       PIP_STATE.status = "生成视频 " + Math.round((i / totalFrames) * 100) + "%"
     }
@@ -787,7 +796,7 @@ async function generateClockVideo(startTs: number): Promise<string> {
   videoInput.markAsFinished()
   audioInput.markAsFinished()
   await writer.finishWriting()
-  return VIDEO_PATH
+  return path
 }
 
 function VideoPipHost() {
