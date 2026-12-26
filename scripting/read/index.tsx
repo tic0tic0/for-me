@@ -4907,7 +4907,6 @@ function RankRow({
   // 行内自己订阅偏好：换统一色时 no.1/2/3 立刻换色，不用先切一次榜单
   usePrefs()
   return (
-    <FadeIn delay={Math.min(Math.max(rank - 1, 0), 8) * 30} rise={5}>
     <ZStack alignment="topTrailing">
       <HStack spacing={10} alignment="center" padding={10} background={CARD_BG} clipShape={rect(R.lg)} frame={{ maxWidth: "infinity" }}>
       <Cover key={"rank-cover:" + item.title + ":" + (item.cover || "")} title={item.title} author={item.author} width={62} height={86} url={item.cover} />
@@ -5000,7 +4999,6 @@ function RankRow({
         </Text>
       ) : null}
     </ZStack>
-    </FadeIn>
   )
 }
 
@@ -9744,7 +9742,6 @@ function ShelfRow({
   const catText = flat(cat || "")
   const done = isDoneStatus(st)
   return (
-    <FadeIn rise={5}>
     <HStack
       spacing={10}
       alignment="center"
@@ -9846,7 +9843,6 @@ function ShelfRow({
         ) : null}
       </VStack>
     </HStack>
-    </FadeIn>
   )
 }
 
@@ -10269,9 +10265,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.17"
+    return v ? String(v) : "4.18"
   } catch (e) {
-    return "4.17"
+    return "4.18"
   }
 })()
 
