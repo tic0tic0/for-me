@@ -3172,20 +3172,25 @@ function buildWebReaderCSS(
   )
 }
 
+/**
+ * 产出的是「模板」：CSS、初始滚动位置、是否落章末三处留占位符，挂载前由调用方填。
+ * 这样同一章被系统回收后重建时，整章正文不用重新转义拼装，只做三次字符串替换；
+ * 初始位置也直接写进页面，第一帧就落在原来读到的地方，不再先章首、揭盖后再跳。
+ * cfg 放在 <head> 里：占位符的第一次出现一定在正文之前，正文里就算有同名字符串也替换不到它头上。
+ */
 function buildWebReaderHTML(paras: string[], p: Prefs, theme: ReaderTheme, opts: WebOpts): string {
-  const css = buildWebReaderCSS(p, theme, opts)
   const h = paras.map(t => "<p>" + escapeHtml(t) + "</p>").join("")
-  const startY = Math.max(0, Math.round(opts.startY || 0))
-  const cfg = JSON.stringify({
-    startAtEnd: !!opts.startAtEnd,
-    startY: startY,
-    hasPrev: !!opts.hasPrev,
-    hasNext: !!opts.hasNext,
-    barShow: p.barShow === false ? false : true,
-  })
+  const cfg =
+    '{"startAtEnd":__RD_START_AT_END__,"startY":__RD_START_Y__,"hasPrev":' +
+    (!!opts.hasPrev) +
+    ',"hasNext":' +
+    (!!opts.hasNext) +
+    ',"barShow":' +
+    (p.barShow === false ? false : true) +
+    "}"
   const js = [
     "(function(){",
-    "var cfg=" + cfg + ";",
+    "var cfg=window.__rdCfg;",
     "var b={taps:0,seq:0,cmd:'',pull:0,pullDir:'',text:0,y:0,max:0};",
     "window.__readerBridge=b;",
     "function maxY(){var se=document.scrollingElement||document.documentElement;var h=se&&se.scrollHeight?se.scrollHeight:0;var v=window.innerHeight||(se&&se.clientHeight)||0;return Math.max(0,Math.floor(h-v));}",
@@ -3252,7 +3257,7 @@ function buildWebReaderHTML(paras: string[], p: Prefs, theme: ReaderTheme, opts:
   return (
     "<!doctype html><html><head><meta charset=\"utf-8\">" +
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">" +
-    "<style id=\"__rd_css\">" + css + "</style></head><body><main class=\"page\">" +
+    "<style id=\"__rd_css\">__RD_CSS__</style><script>window.__rdCfg=" + cfg + ";</script></head><body><main class=\"page\">" +
     "<div class=\"book\">" + escapeHtml(opts.bookTitle) + "</div>" +
     "<h1 class=\"chapter\">" + escapeHtml(opts.chapterTitle) + "</h1>" +
     (opts.info ? "<div class=\"info\">" + escapeHtml(opts.info) + "</div>" : "") +
@@ -5282,9 +5287,8 @@ function WebReaderSurface({
     }
 
     const run = async () => {
-      // 等这次挂载真正把 WKWebView 建出来，避免 loadHTML 打进旧实例。
-      await wait(80)
-      if (!alive) return
+      // controller 是这次挂载专属的新实例，loadHTML 打在它身上，不会串到旧实例，
+      // 不用再固定等一截才开始——重建时那 80ms 是纯等待。
       let ok = false
       try {
         ok = (await controller.loadHTML(html)) as any
@@ -5300,14 +5304,17 @@ function WebReaderSurface({
       // 不依赖首帧有没有画出来 —— 之前把它挂在「正文文字 > 0」之后，页面一白屏就再也没有
       // 任何回调通道，连「点一下收起工具栏」都做不到，只能退出脚本。
       timer = setInterval(poll, 100)
-      // 等 DOM 真正可用（有正文文字），只为决定「本章从章首还是章末起读」
+      // 等 DOM 真正可用（有正文文字），只为决定「本章从章首还是章末起读」。
+      // loadHTML 返回后立刻查、30ms 一轮：以前先固定睡 80ms 才查第一次，
+      // 正文明明已经画好了，「恢复中」的盖子还多捂一截。总等待仍约 2 秒封顶。
       let textLength = 0
-      for (let i = 0; i < 25; i++) {
-        await wait(80)
-        if (!alive) return
+      for (let i = 0; i < 67; i++) {
         const out = await read()
+        if (!alive) return
         if (out && typeof out.text === "number") textLength = out.text
         if (textLength > 0) break
+        await wait(30)
+        if (!alive) return
       }
       if (!alive) return
       if (textLength <= 0) {
@@ -5910,10 +5917,11 @@ function ReaderBody({
   // （点屏幕是靠页面里的 JS 回报的），只能整页重建。回前台先探一下：
   // 桥没了 / 正文是空的 / 探活没答复，就当作死了，把这一章原地重建一次。
   // 两个时间参数按「离开多久」分档：
-  //  - 秒进秒出（< 20 秒）：给系统 0.52 秒恢复时间，探活最多等 1.6 秒 ——
+  //  - 秒进秒出（< 20 秒）：给系统 0.2 秒恢复时间，探活最多等 0.7 秒 ——
   //    这时页面多半还活着，急着重建反而白闪一下；
-  //  - 久待回来（>= 20 秒）：内容进程基本都被收了，探活立刻发、只等 0.6 秒，
-  //    早 1.5 秒进入重建，那 1.5 秒就是以前白屏时长的大头。
+  //  - 久待回来（>= 20 秒）：内容进程基本都被收了，探活立刻发、只等 0.25 秒，
+  //    判定越早、重建越早，白屏就越短。代价：页面还活着但恢复慢时可能误判重建、闪一下，
+  //    重建会回到原位置，所以只是闪，不丢进度。
   useEffect(() => {
     if (!useWebReader) return
     let timer: any = null
@@ -5936,13 +5944,13 @@ function ReaderBody({
         try {
           ok = await Promise.race<any>([
             api.alive(),
-            new Promise<any>(resolve => setTimeout(() => resolve(false), longAway ? 600 : 1600)),
+            new Promise<any>(resolve => setTimeout(() => resolve(false), longAway ? 250 : 700)),
           ])
         } catch (e) {
           ok = false
         }
         if (!ok) requestWebRebuild()
-      }, longAway ? 0 : 520)
+      }, longAway ? 0 : 200)
     })
     return () => {
       unwatch()
@@ -5976,9 +5984,15 @@ function ReaderBody({
   const lastWebKeyRef = useRef<string>("")
   const lastWebChapterRef = useRef<string>("")
   const rebuildYRef = useRef<number>(0)
+  // 新 WebView 第一帧要落的位置：同章重建（被系统回收 / 屏蔽词变了）落回刚才读到的地方，
+  // 换章 / 首次进章用续读位置。写进 HTML 的 cfg，页面解析时就滚过去，
+  // 不再等盖子揭开后由原生补滚（那一下跳动看着像还在加载）。
+  // 注意同章重建时哪怕当前位置是 0 也要用 0，不能退回续读位置——用户可能已经滚回章首了。
+  const webStartYRef = useRef<number>(0)
   if (lastWebKeyRef.current !== webKey) {
     const sameChapter = lastWebChapterRef.current !== "" && lastWebChapterRef.current === (chapter ? chapter.url : "")
     rebuildYRef.current = sameChapter ? Math.max(0, Math.round(yRef.current)) : 0
+    webStartYRef.current = sameChapter ? rebuildYRef.current : Math.max(0, Math.round(startY || 0))
     lastWebKeyRef.current = webKey
     lastWebChapterRef.current = chapter ? chapter.url : ""
   }
@@ -5991,7 +6005,7 @@ function ReaderBody({
     top: pageTop,
     bottom: pageBottom,
     startAtEnd: !!landEnd,
-    startY: startY,
+    startY: webStartYRef.current,
     hasPrev: !!prevUrl,
     hasNext: !!nextUrl,
     bookTitle: bookTitle,
@@ -5999,10 +6013,25 @@ function ReaderBody({
     info: webInfo,
     chars: charCount,
   }
-  const webHTML = useMemo(() => {
+  // 整章 HTML 模板的缓存键：刻意不含重建代数（webGen）和排版——
+  // 被系统回收后重建同一章时模板直接复用，只填 CSS / 初始位置 / 落章末三个占位符，
+  // 不再把整章正文重新转义拼一遍。排版走 webCSS 占位符，改字号照旧只换 <style>。
+  const htmlKey = [
+    chapter ? chapter.url : "",
+    webInfo,
+    paragraphs.length,
+    charCount,
+    blockKey,
+    prevUrl ? "has-prev" : "",
+    nextUrl ? "has-next" : "",
+    bookTitle,
+    chapter ? chapter.title : "",
+    prefs.barShow === false ? "bar-off" : "bar-on",
+  ].join("|")
+  const webTemplate = useMemo(() => {
     if (!chapter || paragraphs.length === 0) return ""
     return buildWebReaderHTML(paragraphs, prefs, theme, webOpts)
-  }, [webKey])
+  }, [htmlKey])
   // 排版 CSS：与 webHTML 分开算。变化时只推给页面替换 <style>，不重建 WebView。
   const webCSS = useMemo(
     () =>
@@ -6030,6 +6059,15 @@ function ReaderBody({
       !!nextUrl,
     ]
   )
+  // 模板填空：当前排版 CSS + 第一帧落点。landEnd 只在换章那一次为真，
+  // 它变化时这里重填字符串，但 WebView 本身由 webKey 决定重不重建，不受影响。
+  const webHTML = useMemo(() => {
+    if (!webTemplate) return ""
+    return webTemplate
+      .replace("__RD_CSS__", () => webCSS)
+      .replace('"startAtEnd":__RD_START_AT_END__', '"startAtEnd":' + (!!landEnd))
+      .replace('"startY":__RD_START_Y__', '"startY":' + Math.max(0, Math.round(webStartYRef.current || 0)))
+  }, [webTemplate, webCSS, !!landEnd, webKey])
 
   // 不要用全局 withAnimation 包 HUD 的显隐：它会同时切状态栏，
   // 动画过程中整个页面几何量反复抖动。HUD 上下条本身带 animation={slide}，过渡照样有。
@@ -6211,7 +6249,7 @@ function ReaderBody({
               height={box && box.size && box.size.height > 1 ? box.size.height : viewH}
               bg={String(theme.bg)}
               startAtEnd={!!landEnd}
-              startY={startY}
+              startY={webStartYRef.current}
               onTap={webToggleHud}
               onCommand={webCommand}
               onPull={webSetPull}
@@ -9441,9 +9479,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.8"
+    return v ? String(v) : "4.9"
   } catch (e) {
-    return "4.8"
+    return "4.9"
   }
 })()
 

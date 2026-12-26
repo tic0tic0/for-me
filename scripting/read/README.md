@@ -6,11 +6,17 @@
 
 ## 安装
 
-用 Scripting App 打开 `read-4.8.scripting` 导入即可。源码就是同目录的 `index.tsx` + `script.json`；仓库里只存源码，打包文件在本目录运行 `python3 package.py` 生成（把 `index.tsx`、`script.json` 和拼回更新日志的完整 `README.md` 压成 zip 并改后缀为 `.scripting`）。
+用 Scripting App 打开 `read-4.9.scripting` 导入即可。源码就是同目录的 `index.tsx` + `script.json`；仓库里只存源码，打包文件在本目录运行 `python3 package.py` 生成（把 `index.tsx`、`script.json` 和拼回更新日志的完整 `README.md` 压成 zip 并改后缀为 `.scripting`）。
 
 > 注意：Scripting 按脚本名区分 Storage。脚本名保持「阅读」不变，覆盖安装不会丢收藏 / 进度 / 统计。
 
-## 这一版改了什么（4.8 · 书架点封面进详情）
+## 这一版改了什么（4.9 · 后台回收后重建提速）
+
+- 正文 WebView 被系统回收后回前台：探活判定提速（久待回来最多等 250ms，短暂切出 200ms + 最多 700ms），更早开始重建。
+- 重建去掉两个固定 80ms 等待，`loadHTML` 后立刻确认正文、30ms 一轮。
+- 整章 HTML 改模板缓存：同章重建只填 CSS / 初始位置 / 落章末三个占位符，不再整章重新拼装；初始位置写进页面，第一帧就落在原来读到的地方，不再先章首后跳。
+
+## 上一版改了什么（4.8 · 书架点封面进详情）
 
 - 书架「收藏 / 最近」点封面进入书籍详情页（和正文里呼出的详情同一个 sheet）；点卡片其它位置照旧续读上次章节。
 
