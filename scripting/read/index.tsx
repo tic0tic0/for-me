@@ -2174,6 +2174,58 @@ function addReadSeconds(bookId: string, seconds: number): void {
   addBookDaySeconds(bookId, add)
 }
 
+/* ---- 章速样本：「还需约多久」用最近读完的章节时长中位数估算 ----
+ * 每读完一章（顺序进入下一章）记一个样本：这章实际计入的活跃秒数。
+ * 只留最近 20 章，中位数天然剔除挂机 / 跳读的异常章；样本不足 3 个时
+ * 调用方退回「已读时长 × 进度」等比估算。 */
+const READ_PACE_KEY = "read.chapter.pace"
+const READ_PACE_KEEP = 20
+const READ_PACE_MIN_SEC = 20 // 太短多半是跳读，不算样本
+const READ_PACE_MAX_SEC = 1800 // 太长多半是挂机，不算样本
+
+function readPaceBook(): Record<string, number[]> {
+  const raw: any = Storage.get<Record<string, number[]>>(READ_PACE_KEY)
+  const out: Record<string, number[]> = {}
+  if (raw && typeof raw === "object") {
+    const keys = Object.keys(raw)
+    for (let i = 0; i < keys.length; i++) {
+      const arr = raw[keys[i]]
+      if (!Array.isArray(arr)) continue
+      const clean: number[] = []
+      for (let j = 0; j < arr.length; j++) {
+        const v = Math.round(Number(arr[j]))
+        if (isFinite(v) && v >= READ_PACE_MIN_SEC && v <= READ_PACE_MAX_SEC) clean.push(v)
+      }
+      if (clean.length) out[keys[i]] = clean.slice(-READ_PACE_KEEP)
+    }
+  }
+  return out
+}
+
+function addPaceSample(bookId: string, seconds: number): void {
+  const sec = Math.round(seconds)
+  if (!bookId || !isFinite(sec) || sec < READ_PACE_MIN_SEC || sec > READ_PACE_MAX_SEC) return
+  const all = readPaceBook()
+  const list = all[bookId] || []
+  list.push(sec)
+  all[bookId] = list.slice(-READ_PACE_KEEP)
+  const keys = Object.keys(all)
+  if (keys.length > READ_TIME_MAX_BOOKS) {
+    for (let i = 0; i < keys.length - READ_TIME_MAX_BOOKS; i++) delete all[keys[i]]
+  }
+  Storage.set(READ_PACE_KEY, all)
+}
+
+/** 最近章节时长的中位数（秒）；样本不足 3 个返回 0，表示还估不准 */
+function paceMedianSec(bookId: string): number {
+  if (!bookId) return 0
+  const list = readPaceBook()[bookId] || []
+  if (list.length < 3) return 0
+  const sorted = list.slice().sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+}
+
 /** 秒 → 「1 小时 20 分」/「12 分钟」/「不到 1 分钟」；没读过返回空串 */
 function readTimeText(seconds: number): string {
   const sec = Math.max(0, Math.round(Number(seconds) || 0))
@@ -5444,20 +5496,35 @@ function ReaderBody({
   // 改成推给进度条自己的小组件（见 ReaderProgressBar），重画的只有那两个矩形。
   const barBus = useRef<ProgressBus>(channel<[number]>()).current
 
-  // 阅读时长：进正文开始计时，每 20 秒落一次盘，退出时把零头补上
-  // 只有 App 在前台（active）才算数——切后台、被挂起的时间一律不计
+  // 阅读时长：进正文开始计时，每 20 秒落一次盘，退出时把零头补上。
+  // 只计「活跃阅读」：App 在前台、没开抽屉、且最近 3 分钟内有过滚动 / 点按 / 换章。
+  // 亮屏挂机超过 3 分钟就暂停，下一次滑动自动恢复——统计不再被挂机带偏。
+  const READ_IDLE_MS = 180000
+  const lastActivityRef = useRef<number>(Date.now())
+  const sheetPausedRef = useRef<boolean>(false)
+  // 当前章已计入的活跃秒数：顺序读完进下一章时记成一个章速样本
+  const chapterTrackRef = useRef<{ url: string; index: number; sec: number }>({ url: "", index: -2, sec: 0 })
+  const touchActivity = () => {
+    lastActivityRef.current = Date.now()
+  }
   useEffect(() => {
     if (!bookId) return
     let last = Date.now()
     let counting = sceneActive()
     const flush = () => {
       const now = Date.now()
-      const delta = Math.floor((now - last) / 1000)
+      const prev = last
+      const delta = Math.floor((now - prev) / 1000)
       last = now
-      if (!counting || delta <= 0) return
+      if (!counting || sheetPausedRef.current || delta <= 0) return
       // 一次跳了半分钟以上：中间肯定被挂起过，这段不可信，丢掉
       if (delta > READ_TICK_MAX_DELTA) return
-      addReadSeconds(bookId, delta)
+      // 闲置截止点之后的秒数不计：挂机再久也只多算最后 3 分钟
+      const activeUntil = lastActivityRef.current + READ_IDLE_MS
+      const countable = Math.max(0, Math.min(delta, Math.floor((Math.min(now, activeUntil) - prev) / 1000)))
+      if (countable <= 0) return
+      addReadSeconds(bookId, countable)
+      chapterTrackRef.current.sec += countable
     }
     const timer = setInterval(flush, READ_TICK_MS)
     const unwatch = watchScenePhase((active) => {
@@ -5465,6 +5532,7 @@ function ReaderBody({
       if (!active) flush() // 进后台前把这一小段结掉
       counting = active
       last = Date.now()
+      if (active) touchActivity() // 回前台重新给 3 分钟活跃窗口
     })
     return () => {
       flush()
@@ -5595,6 +5663,21 @@ function ReaderBody({
     return -1
   }, [toc, url])
 
+  // 章速样本：顺序进入下一章 = 上一章读完了，把它累计的活跃秒数记下来。
+  // 跳章 / 回上一章不记（没读完），样本时长本身也有上下限过滤。
+  useEffect(() => {
+    const track = chapterTrackRef.current
+    if (track.url && !samePath(track.url, url)) {
+      if (track.index >= 0 && index === track.index + 1) addPaceSample(bookId, track.sec)
+      track.url = url
+      track.index = index
+      track.sec = 0
+    } else {
+      track.url = url
+      if (index >= 0) track.index = index
+    }
+  }, [url, index])
+
   // 换章后回到本章开头：ScrollView 不再按章重建（WebView 必须常驻，重建会白屏），
   // 所以这里手动把滚动位置拉回章首；「上一章落到末行」由下面的 landEnd 逻辑接管。
   // 续读进来的那一章例外：保留 startY，由 WebView 按它滚到上次离开的地方。
@@ -5662,6 +5745,7 @@ function ReaderBody({
   }, [])
 
   const jumpTo = (nextUrl: string, landAtEnd?: boolean) => {
+    touchActivity()
     if (!nextUrl) return
     if (samePath(nextUrl, url)) return
     // 「落到章末」只属于这一次换章，在这里统一写死：换章一律重写，不留上一次的残值
@@ -5954,6 +6038,7 @@ function ReaderBody({
   }
 
   const webToggleHud = () => {
+    touchActivity()
     tapHaptic()
     const next = !hudVisibleRef.current
     hudVisibleRef.current = next
@@ -5962,12 +6047,14 @@ function ReaderBody({
 
   // 不动手指点按也能收：正文一滚就收（滚动本身交给 WebView，原生只负责收工具栏）
   const webHideHud = () => {
+    touchActivity()
     if (!hudVisibleRef.current) return
     hudVisibleRef.current = false
     setHud(false)
   }
 
   const webSetPull = (dir: string, distance: number) => {
+    touchActivity()
     if (distance > 8) webHideHud()
     const nextBottom = dir === "next" ? distance : 0
     const nextTop = dir === "prev" ? distance : 0
@@ -5994,6 +6081,7 @@ function ReaderBody({
   const [showBook, setShowBook] = useState<boolean>(false)
 
   const openBookDetail = () => {
+    sheetPausedRef.current = true
     bookKeepYRef.current = Math.max(0, Math.round(yRef.current))
     // 收起时可能出现一笔「复位成 0」的滚动回报，那段期间不记账
     muteYRef.current = true
@@ -6030,6 +6118,8 @@ function ReaderBody({
   }
 
   const afterBookSheet = async () => {
+    sheetPausedRef.current = false
+    touchActivity()
     await restoreTo(bookKeepYRef.current)
   }
 
@@ -6040,6 +6130,7 @@ function ReaderBody({
   // 目录里点了「当前正在读的那一章」= 主动回章首，收起浮层后不要再按回原位置
   const sheetSkipRestoreRef = useRef<boolean>(false)
   const beforeSheetOpen = () => {
+    sheetPausedRef.current = true
     sheetKeepYRef.current = Math.max(0, Math.round(yRef.current))
     sheetKeepUrlRef.current = url
     sheetSkipRestoreRef.current = false
@@ -6049,6 +6140,8 @@ function ReaderBody({
     } catch (e) {}
   }
   const afterSheetClosed = async () => {
+    sheetPausedRef.current = false
+    touchActivity()
     if (sheetSkipRestoreRef.current) {
       sheetSkipRestoreRef.current = false
       setTimeout(() => {
@@ -6206,6 +6299,7 @@ function ReaderBody({
           padding={{ horizontal: prefs.margin }}
           scrollTargetLayout={true}
           onTapGesture={() => {
+            touchActivity()
             tapHaptic()
             setHud(!hudVisible)
           }}
@@ -6540,15 +6634,19 @@ function ReaderHUD({
   const hourApproxText = (sec: number) =>
     sec >= 3600 ? Math.round(sec / 3600) + "小时" : Math.max(1, Math.round(sec / 60)) + "分钟"
   const bookReadText = bookReadSec > 0 ? "已读" + readTimeText(bookReadSec) : "刚开始读"
-  // 还需约多久：按当前章节进度和本书已读时长等比估算（读得越久、进度越靠后越准）。
-  // 刚开书（进度太靠前）估算会飘，就不给数字，显示「还需约 —」。
+  // 还需约多久：优先用最近读完章节时长的中位数 × 剩余章数（跟着最近速度走，
+  // 不被历史挂机污染）；样本不足时退回已读时长 × 进度等比估算；
+  // 刚开书两者都估不准，就不给数字，显示「还需约 —」。
   const progressFrac = total > 1 && index > 0 ? index / (total - 1) : 0
+  const paceSec = paceMedianSec(bookId)
   const remainText =
     !canNext && total > 0
       ? "已到最后一章"
-      : bookReadSec > 0 && progressFrac >= 0.02
-        ? "还需约" + hourApproxText(Math.round((bookReadSec * (1 - progressFrac)) / progressFrac))
-        : "还需约 —"
+      : paceSec > 0 && total > 0 && index >= 0
+        ? "还需约" + hourApproxText(paceSec * Math.max(1, total - 1 - index))
+        : bookReadSec > 0 && progressFrac >= 0.02
+          ? "还需约" + hourApproxText(Math.round((bookReadSec * (1 - progressFrac)) / progressFrac))
+          : "还需约 —"
 
 
   const percent = total > 0 && index >= 0 ? ((index + 1) / total) * 100 : 0
@@ -9326,17 +9424,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.5"
+    return v ? String(v) : "4.6"
   } catch (e) {
-    return "4.5"
+    return "4.6"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "底栏时长胶囊：已读精确到分钟，还需只精确到小时（不足 1 小时显示分钟）"
+const THIS_VERSION_NOTE = "计时改活跃口径：3 分钟无滚动 / 点按自动暂停，抽屉打开暂停；还需改用最近章节时长中位数估算"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "4.5", t: "底栏时长胶囊：已读精确到分钟，还需只精确到小时（不足 1 小时显示分钟）" },
   { v: "4.4", t: "底栏时长胶囊：「还剩」改「还需」，已读 / 还需只精确到小时（不足 1 小时显示分钟），去掉时钟图标" },
   { v: "4.3", t: "紧急修复 4.2 工具栏呼不出来：还剩时长估算里用了不存在的变量名，工具栏一渲染就报错" },
   { v: "4.2", t: "阅读底栏再排：中间上层章序胶囊、下层「已读 x · 还剩约 y」胶囊（点开看本书统计），左下玻璃块撤掉，右边上下箭头圆钮不变" },
@@ -9567,7 +9666,7 @@ function openChangeLog() {
  * 书籍详情、封面 URL 表、作者缓存）一律不进备份 —— 那些重新联网就有。
  * ------------------------------------------------------------------------- */
 
-const BACKUP_KEYS = ["favs", "recent", "progress", "reader.prefs", "rank.pref", READ_TIME_KEY, READ_TODAY_KEY, READ_BOOK_DAY_KEY]
+const BACKUP_KEYS = ["favs", "recent", "progress", "reader.prefs", "rank.pref", READ_TIME_KEY, READ_TODAY_KEY, READ_BOOK_DAY_KEY, READ_PACE_KEY]
 
 function twoOf(n: number): string {
   return (n < 10 ? "0" : "") + String(n)
@@ -9818,6 +9917,19 @@ async function importBackup(): Promise<string> {
     Storage.set(READ_TIME_KEY, timeNext)
     Storage.set(READ_TODAY_KEY, todayNext)
     Storage.set(READ_BOOK_DAY_KEY, bookDayNext)
+    // 章速样本：逐本取样本更多的那份（反复导入不叠加）
+    if (bag[READ_PACE_KEY] && typeof bag[READ_PACE_KEY] === "object") {
+      const paceNext = readPaceBook()
+      const paceBag: any = bag[READ_PACE_KEY]
+      const paceKeys = Object.keys(paceBag)
+      for (let i = 0; i < paceKeys.length; i++) {
+        const arr = paceBag[paceKeys[i]]
+        if (Array.isArray(arr) && arr.length > (paceNext[paceKeys[i]] || []).length) {
+          paceNext[paceKeys[i]] = arr
+        }
+      }
+      Storage.set(READ_PACE_KEY, paceNext)
+    }
     // 书架 / 主页跟着刷新
     try {
       notifyLibraryChanged()
