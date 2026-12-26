@@ -1,5 +1,5 @@
 /**
- * 悬浮时钟 · Scripting 脚本 v1.6
+ * 悬浮时钟 · Scripting 脚本 v1.7
  * ---------------------------------------------------------------
  * 给凌晨抢美团券用的悬浮时钟，只显示时间，不做倒计时。
  *
@@ -770,30 +770,41 @@ async function generateClockVideo(startTs: number): Promise<string> {
   }
   writer.startSession(MediaTime.zero())
   const totalFrames = VIDEO_SECONDS * VIDEO_FPS
+  // 音视频必须交错写入：只喂视频不喂音频，写入器等音频等到队列满就拒绝新帧
+  const silence = new Float32Array(44100)
+  let audioSec = 0
+  const appendAudioUpTo = async (sec: number) => {
+    while (audioSec < sec && audioSec < VIDEO_SECONDS) {
+      const time = MediaTime.make({ value: audioSec * 44100, timescale: 44100 })
+      let ok = audioInput.appendPCMSamples(silence, 44100, 1, time)
+      for (let retry = 0; !ok && retry < 50; retry++) {
+        await Promise.race([audioInput.whenReady(), sleep(100)])
+        ok = audioInput.appendPCMSamples(silence, 44100, 1, time)
+      }
+      audioSec++
+    }
+  }
   for (let i = 0; i < totalFrames; i++) {
+    await appendAudioUpTo(Math.floor(i / VIDEO_FPS) + 1)
     const image = i === 0 ? first : await capture(startTs + i * (1000 / VIDEO_FPS))
     if (!image) throw new Error("截图失败（第 " + i + " 帧）")
     const time = MediaTime.make({ value: i, timescale: VIDEO_FPS })
     let appended = videoInput.appendVideoFrame(image, time)
     for (let retry = 0; !appended && retry < 100; retry++) {
-      await sleep(20)
+      await Promise.race([videoInput.whenReady(), sleep(100)])
       appended = videoInput.appendVideoFrame(image, time)
     }
-    if (!appended) throw new Error("视频帧写入卡住（第 " + i + " 帧，" + width + "x" + height + "，状态 " + String(writer.status) + " " + String(writer.error ?? "") + "）")
+    if (!appended) {
+      throw new Error(
+        "视频帧写入卡住（第 " + i + " 帧，" + width + "x" + height + "，状态 " +
+          String(writer.status) + " " + String(writer.error ?? "") + "）"
+      )
+    }
     if (i % 20 === 0) {
       PIP_STATE.status = "生成视频 " + Math.round((i / totalFrames) * 100) + "%"
     }
   }
-  // 静音音轨：系统画中画对带音轨的视频更友好
-  const silence = new Float32Array(44100)
-  for (let sec = 0; sec < VIDEO_SECONDS; sec++) {
-    const time = MediaTime.make({ value: sec * 44100, timescale: 44100 })
-    let audioAppended = audioInput.appendPCMSamples(silence, 44100, 1, time)
-    for (let retry = 0; !audioAppended && retry < 100; retry++) {
-      await sleep(20)
-      audioAppended = audioInput.appendPCMSamples(silence, 44100, 1, time)
-    }
-  }
+  await appendAudioUpTo(VIDEO_SECONDS)
   videoInput.markAsFinished()
   audioInput.markAsFinished()
   await writer.finishWriting()
