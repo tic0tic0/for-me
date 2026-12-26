@@ -6977,7 +6977,6 @@ function BookReadStatsSheet({
           alignment="center"
           padding={{ top: 16, horizontal: 20, bottom: 10 }}
           contentShape="rect"
-          onDragGesture={swipeDownClose(onClose, 36, 600, 80)}
         >
           <VStack spacing={2} alignment="leading">
             <Text font="headline" fontWeight="bold" foregroundStyle="label">
@@ -7085,7 +7084,7 @@ function ChapterSheet({
   bookId: string
   currentUrl: string
   onPick: (url: string) => void
-  /** 收起抽屉：标题栏下拉用它（全屏时正文把系统的下拉手势吃掉了） */
+  /** 收起抽屉：点选章节后主动收起用 */
   onClose: () => void
 }) {
   const [chapters, setChapters] = useState<TocItem[]>(initialChapters)
@@ -7214,14 +7213,14 @@ function ChapterSheet({
       {/* 和全站其它页面共用同一张「当前这本书的模糊封面」，只是压黑纱（本页强制深色） */}
       <PageBackground veil={SHEET_VEIL} />
       <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-      {/* 标题栏可以往下拖收起：全屏时正文那条 ScrollView 会把系统的下拉手势吃掉，
-          手指一快就被它当成回弹，抽屉纹丝不动。给标题栏单独挂一条拖拽，作为可靠出口。 */}
+      {/* 标题栏不挂自定义下拉手势：它会抢走系统抽屉的跟手拖动，
+          变成「一拉就整张收走、停不住」。收起交给系统 sheet 自己，
+          下拉时整张抽屉跟着手指走、能悬停、拖回去能取消，和阅读设置一致。 */}
       <HStack
         spacing={10}
         alignment="center"
         padding={{ top: 16, horizontal: 20, bottom: 10 }}
         contentShape="rect"
-        onDragGesture={swipeDownClose(onClose, 36, 600, 80)}
       >
         <VStack spacing={2} alignment="leading">
           <Text font="headline" fontWeight="bold" foregroundStyle="label">
@@ -9424,17 +9423,18 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.6"
+    return v ? String(v) : "4.7"
   } catch (e) {
-    return "4.6"
+    return "4.7"
   }
 })()
 
 /** 这一版改了什么：每次发版只动这一行，版本号自动跟着 script.json 走 */
-const THIS_VERSION_NOTE = "计时改活跃口径：3 分钟无滚动 / 点按自动暂停，抽屉打开暂停；还需改用最近章节时长中位数估算"
+const THIS_VERSION_NOTE = "目录 / 本书统计抽屉去掉标题栏自定义下拉关闭，恢复系统跟手拖动（能悬停、拖回去取消），和阅读设置一致"
 
 /** 历史版本：新的在上，一条一行，只写「这一版解决/改了什么」，不写实现细节 */
 const OLD_CHANGELOG: { v: string; t: string }[] = [
+  { v: "4.6", t: "计时改活跃口径：3 分钟无滚动 / 点按自动暂停，抽屉打开暂停；还需改用最近章节时长中位数估算" },
   { v: "4.5", t: "底栏时长胶囊：已读精确到分钟，还需只精确到小时（不足 1 小时显示分钟）" },
   { v: "4.4", t: "底栏时长胶囊：「还剩」改「还需」，已读 / 还需只精确到小时（不足 1 小时显示分钟），去掉时钟图标" },
   { v: "4.3", t: "紧急修复 4.2 工具栏呼不出来：还剩时长估算里用了不存在的变量名，工具栏一渲染就报错" },
