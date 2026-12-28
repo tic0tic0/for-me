@@ -5151,7 +5151,19 @@ function RankingScreen() {
     >
       <PageBackground />
       <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-        <ScrollView>
+        <ScrollView
+          refreshable={async () => {
+            try {
+              const data = await fetchRankFresh(type, cat, status, 1)
+              setItems(data.items)
+              setMaxPage(data.maxPage > 0 ? data.maxPage : 1)
+              setPage(1)
+              setError("")
+            } catch (e) {
+              setError(msgOf(e))
+            }
+          }}
+        >
           <LazyVStack spacing={10} padding={{ top: 8, horizontal: 16, bottom: 36 }}>
             {loading ? <LoadingBlock text="正在读取榜单…" /> : null}
             {!loading && error ? <ErrorBlock message={error} onRetry={() => setTick(tick + 1)} /> : null}
@@ -9888,9 +9900,15 @@ function ShelfScreen() {
   }
   const reload = () => {
     const recs = readRecent()
-    // 有更新的收藏排最前面（内部仍按最近打开），一眼看到哪本更了
+    // 排序：刚读过的那本排最上面；其余有更新的排前面（内部仍按最近打开），一眼看到哪本更了
     const sorted = sortFavsByRecent(readFavs(), recs)
-    sorted.sort((a, b) => (followNewCount(b.bookId) > 0 ? 1 : 0) - (followNewCount(a.bookId) > 0 ? 1 : 0))
+    const lastRead = recs.find(r => r.chapterUrl)
+    const lastReadId = lastRead ? lastRead.bookId : ""
+    sorted.sort((a, b) => {
+      if (a.bookId === lastReadId) return -1
+      if (b.bookId === lastReadId) return 1
+      return (followNewCount(b.bookId) > 0 ? 1 : 0) - (followNewCount(a.bookId) > 0 ? 1 : 0)
+    })
     // 带动画重排：查到更新的书滑到前面，而不是瞬间跳位
     withAnimation(Animation.easeOut(0.35), () => {
       setFavs(sorted)
@@ -10157,23 +10175,6 @@ function ShelfScreen() {
           </Menu>,
         ],
         topBarTrailing: [
-          ...(mode === "fav" && favs.length > 0
-            ? [
-                <Button
-                  key="follow"
-                  title="检查更新"
-                  action={tap(async () => {
-                    const n = await checkFollowUpdates(true)
-                    reload()
-                    await Dialog.alert({
-                      title: n > 0 ? "有 " + n + " 本更新了" : "没有新更新",
-                      message: n > 0 ? "更新的书已经排到收藏最前面，卡片上有标记。" : "收藏里连载中的书都查过了，最新章节没有变化。",
-                    })
-                  })}
-                  foregroundStyle="secondaryLabel"
-                />,
-              ]
-            : []),
           ...(mode === "recent" && recent.length > 0
             ? [
                 <Button
@@ -10211,6 +10212,10 @@ function ShelfScreen() {
       >
         <List
           key={"shelf:" + mode}
+          refreshable={async () => {
+            if (mode === "fav") await checkFollowUpdates(true)
+            reload()
+          }}
           listStyle="plain"
           scrollContentBackground="hidden"
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
@@ -10265,9 +10270,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.18"
+    return v ? String(v) : "4.19"
   } catch (e) {
-    return "4.18"
+    return "4.19"
   }
 })()
 
