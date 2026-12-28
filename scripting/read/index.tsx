@@ -1227,6 +1227,8 @@ const DISK_MAX_RANK = 120000
 const RANK_TTL = 30 * 60 * 1000
 const BOOK_TTL = 6 * 3600 * 1000
 const CACHE_CH = channel<[string]>()
+// 当前 Tab 被再次点击时广播 Tab 下标：页面已在最顶部就刷新，不在顶部系统自己滚回顶部
+const TAB_RESELECT_CH = channel<[number]>()
 
 type DiskRef = { k: string; ts: number }
 
@@ -5069,6 +5071,31 @@ function RankingScreen() {
   }, [type, cat, status, page])
 
   const busyRef = useRef<boolean>(false)
+  const atTopRef = useRef<boolean>(true)
+  const refreshingRef = useRef<boolean>(false)
+  const refreshRank = async () => {
+    if (refreshingRef.current) return
+    refreshingRef.current = true
+    try {
+      const data = await fetchRankFresh(type, cat, status, 1)
+      setItems(data.items)
+      setMaxPage(data.maxPage > 0 ? data.maxPage : 1)
+      setPage(1)
+      setError("")
+    } catch (e) {
+      setError(msgOf(e))
+    } finally {
+      refreshingRef.current = false
+    }
+  }
+  // 已在最顶部时再点榜单 Tab = 下拉刷新；不在顶部时系统自己滚回顶部，不重复刷新
+  useEffect(
+    () =>
+      TAB_RESELECT_CH.on(tab => {
+        if (tab === 1 && atTopRef.current) void refreshRank()
+      }),
+    [type, cat, status]
+  )
   const loadMore = () => {
     if (loading || busyRef.current) return
     if (page >= maxPage) return
@@ -5151,20 +5178,19 @@ function RankingScreen() {
     >
       <PageBackground />
       <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-        <ScrollView
-          refreshable={async () => {
-            try {
-              const data = await fetchRankFresh(type, cat, status, 1)
-              setItems(data.items)
-              setMaxPage(data.maxPage > 0 ? data.maxPage : 1)
-              setPage(1)
-              setError("")
-            } catch (e) {
-              setError(msgOf(e))
-            }
-          }}
-        >
+        <ScrollView refreshable={refreshRank}>
           <LazyVStack spacing={10} padding={{ top: 8, horizontal: 16, bottom: 36 }}>
+            {/* 顶部哨兵：可见 = 已在最顶部（点 Tab 刷新靠它判断） */}
+            <Rectangle
+              fill="clear"
+              frame={{ maxWidth: "infinity", height: 1 }}
+              onAppear={() => {
+                atTopRef.current = true
+              }}
+              onDisappear={() => {
+                atTopRef.current = false
+              }}
+            />
             {loading ? <LoadingBlock text="正在读取榜单…" /> : null}
             {!loading && error ? <ErrorBlock message={error} onRetry={() => setTick(tick + 1)} /> : null}
             {!loading && !error && items.length === 0 ? (
@@ -9919,6 +9945,27 @@ function ShelfScreen() {
   // 后台查到更新（或标记被清除）时书架立刻重排重画
   useEffect(() => FOLLOW_CH.on(reload), [])
 
+  const shelfAtTopRef = useRef<boolean>(true)
+  const shelfRefreshingRef = useRef<boolean>(false)
+  const refreshShelf = async () => {
+    if (shelfRefreshingRef.current) return
+    shelfRefreshingRef.current = true
+    try {
+      if (mode === "fav") await checkFollowUpdates(true)
+      reload()
+    } finally {
+      shelfRefreshingRef.current = false
+    }
+  }
+  // 已在最顶部时再点书架 Tab = 下拉刷新
+  useEffect(
+    () =>
+      TAB_RESELECT_CH.on(tab => {
+        if (tab === 2 && shelfAtTopRef.current) void refreshShelf()
+      }),
+    [mode]
+  )
+
   useEffect(() => {
     reload()
   }, [tick])
@@ -10212,14 +10259,25 @@ function ShelfScreen() {
       >
         <List
           key={"shelf:" + mode}
-          refreshable={async () => {
-            if (mode === "fav") await checkFollowUpdates(true)
-            reload()
-          }}
+          refreshable={refreshShelf}
           listStyle="plain"
           scrollContentBackground="hidden"
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
         >
+          {/* 顶部哨兵行：可见 = 已在最顶部（点 Tab 刷新靠它判断） */}
+          <Rectangle
+            fill="clear"
+            frame={{ maxWidth: "infinity", height: 1 }}
+            listRowInsets={{ top: 0, bottom: 0, leading: 16, trailing: 16 }}
+            listRowSeparator="hidden"
+            listRowBackground={<Rectangle fill="clear" />}
+            onAppear={() => {
+              shelfAtTopRef.current = true
+            }}
+            onDisappear={() => {
+              shelfAtTopRef.current = false
+            }}
+          />
           {shelfCards}
         </List>
       </VStack>
@@ -10270,9 +10328,9 @@ const APP_NAME = "阅读"
 const APP_VERSION: string = (() => {
   try {
     const v = Script && Script.metadata ? Script.metadata.version : ""
-    return v ? String(v) : "4.19"
+    return v ? String(v) : "4.20"
   } catch (e) {
-    return "4.19"
+    return "4.20"
   }
 })()
 
@@ -12004,9 +12062,13 @@ function App() {
   // 把 Tab 选中项挂到模块级，榜单点起点卡片时能直接切到搜索 Tab
   useEffect(() => {
     tabSelectionRef = selection
+    let prevIndex = Number(selection.value)
     const watch = (next: any) => {
       const index = Number(next === undefined ? selection.value : next)
       if (index !== 4) notifySearchLeft()
+      // 值没变还收到通知 = 再次点了当前 Tab（系统会先把页面滚回顶部）
+      if (index === prevIndex) TAB_RESELECT_CH.emit(index)
+      prevIndex = index
     }
     selection.subscribe(watch)
     return () => {
