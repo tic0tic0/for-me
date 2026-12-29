@@ -26,7 +26,6 @@
 
 import {
   Button,
-  Capsule,
   ColorPicker,
   Device,
   Divider,
@@ -39,11 +38,9 @@ import {
   LazyVStack,
   List,
   Menu,
-  NamespaceReader,
   Navigation,
   NavigationLink,
   NavigationStack,
-  PathShape,
   Picker,
   ProgressView,
   Rectangle,
@@ -614,6 +611,8 @@ const FIX_POST_RE = new RegExp(
 
 function fixPost(input: string): string {
   if (!input) return input
+  // 表里 30 条全是「链 X」：连一个「链」都没有就整段跳过，省掉一次全书正文的正则扫描
+  if (input.indexOf("链") < 0) return input
   FIX_POST_RE.lastIndex = 0
   return input.replace(FIX_POST_RE, (m: string) => {
     const v = FIX_POST_MAP[m]
@@ -624,8 +623,31 @@ function fixPost(input: string): string {
 /** 繁体 → 简体（只动汉字，标点与「」保持原样） */
 const PROTECT_RE = new RegExp(PROTECT_LIST.join("|"), "g")
 
+/* 快路径用的「可能要被替换的字」码点集合 —— 就是单字表的 key。
+ * 词级纠错表和白名单里每个词都至少含一个这样的字，所以整段没有一个 key 命中时，
+ * 词替换和白名单也一定不会命中；只有「链气 → 炼气」兜底表要看，而它自己已经按「链」短路。
+ * 站点大部分正文都是纯简体，走这条快路径就不用做三遍正则 + 逐字重建字符串。
+ * 存码点而不是字符串：逐字判断不产生临时字符串。 */
+const TOUCH_CODES: Record<number, boolean> = (() => {
+  const set: Record<number, boolean> = {}
+  for (const key in TS_MAP) set[key.codePointAt(0) as number] = true
+  return set
+})()
+
+function needsConvert(input: string): boolean {
+  for (let i = 0; i < input.length; i++) {
+    const cp = input.codePointAt(i) as number
+    // ASCII 一定不用转：正文里标点 / 数字占大头，先挡掉绝大多数
+    if (cp < 128) continue
+    if (cp > 0xffff) i++
+    if (TOUCH_CODES[cp]) return true
+  }
+  return false
+}
+
 function toHans(input: string): string {
   if (!input) return ""
+  if (!needsConvert(input)) return fixPost(input)
   // 先按词纠一遍「炼 / 链」这类单字层面分不出来的，再走单字表与白名单
   input = fixPhrases(input)
   let out = ""
@@ -706,9 +728,7 @@ function cut(s: string, n: number): string {
   return t.length > n ? t.slice(0, n) + "…" : t
 }
 
-/* ==========================================================================
- * 三、抓取引擎（隐藏 WKWebView）
- * ========================================================================== */
+/* ---- 网页引擎本体：串行队列 + 就绪轮询 + 风控判定（上面那几个是通用小工具） ---- */
 
 let engine: WebViewController | null = null
 let chain: Promise<any> = Promise.resolve()
@@ -1089,7 +1109,15 @@ function sanitizeRankData(d: RankData): RankData {
     const w = statusWord(it.status)
     // 老缓存把分类塞在 status 里：认不出状态词时把它挪到分类那一格，别丢信息
     const ct = it.cat || (w ? "" : flat(it.status))
-    items.push({ ...it, status: w, cat: ct })
+    // 卡片文案在这里一次性压成单行：渲染时就不用每行再跑一遍正则
+    items.push({
+      ...it,
+      status: w,
+      cat: ct,
+      intro: flat(it.intro),
+      latest: flat(it.latest),
+      note: it.note ? flat(it.note) : it.note,
+    })
   }
   return { items: items, maxPage: d.maxPage, current: d.current }
 }
@@ -1580,7 +1608,7 @@ async function fetchRankFresh(type: string, cat: number, status: number, page: n
       // 最后退回当前榜单筛的分类（榜单本身就是按这个分类筛出来的），选了「全部」且都没有则留空
       const ct = toHans(it.cat || "") || metaOf(it.id).cat || (cat > 0 ? nameOfCatIn(type, cat) : "")
       // 顺手把简介 / 连载状态 / 分类存进卡片缓存，书架卡片靠它显示（一页只写一次 Storage）
-      const intro = toHans(it.intro)
+      const intro = flat(toHans(it.intro))
       metas.push({
         id: it.id,
         intro: intro,
@@ -1597,7 +1625,7 @@ async function fetchRankFresh(type: string, cat: number, status: number, page: n
         status: st,
         cat: ct,
         intro: intro,
-        latest: toHans(it.latest),
+        latest: flat(toHans(it.latest)),
         latestUrl: it.latestUrl,
         cover: it.cover || "",
       })
@@ -1712,11 +1740,11 @@ async function fetchQidianRankFresh(type: string, cat: number, page: number): Pr
         author: it.bAuth || "",
         cat: catText || "",
         status: "",
-        intro: it.desc || "",
+        intro: flat(it.desc || ""),
         latest: "",
         latestUrl: "",
         cover: coverUrl,
-        note: it.rankCnt || "",
+        note: flat(it.rankCnt || ""),
       })
     }
     if (list.length === 0 && page === 1) throw new Error("起点榜单没取到书，稍后再试")
@@ -4961,7 +4989,7 @@ function RankRow({
             multilineTextAlignment="leading"
             frame={{ maxWidth: "infinity", alignment: "leading" }}
           >
-            {flat(item.intro)}
+            {item.intro}
           </Text>
         ) : null}
         {item.latest ? (
@@ -4972,7 +5000,7 @@ function RankRow({
             multilineTextAlignment="leading"
             frame={{ maxWidth: "infinity", alignment: "leading" }}
           >
-            {"更新至 " + flat(item.latest)}
+            {"更新至 " + item.latest}
           </Text>
         ) : item.note ? (
           <Text
@@ -4982,7 +5010,7 @@ function RankRow({
             multilineTextAlignment="leading"
             frame={{ maxWidth: "infinity", alignment: "leading" }}
           >
-            {flat(item.note)}
+            {item.note}
           </Text>
         ) : null}
       </VStack>
@@ -5005,7 +5033,8 @@ function RankRow({
 function RankingScreen() {
   // 订阅偏好：改统一色时，榜单里的选中态立刻跟着变（不用再点一次分类）
   usePrefs()
-  const initial = readRankPref()
+  // 只用来定三个 state 的初值：别在渲染体里直接读 Storage（每次重绘都读一次）
+  const initial = useMemo<RankPref>(() => readRankPref(), [])
   const [type, setType] = useState<string>(initial.type)
   const [cat, setCat] = useState<number>(normCat(initial.type, initial.cat))
   const [status, setStatus] = useState<number>(initial.status)
@@ -5104,7 +5133,7 @@ function RankingScreen() {
       toolbar={{
         // 仿原生菜单：左边「榜单」、右边「状态 / 分类」，都在导航栏里，页面本体只有列表
         topBarLeading: [
-          <Menu key="rank" title="榜单" systemImage="chart.bar">
+          <Menu key="rank" title="榜单" systemImage="chart.bar.fill">
             {RANK_TYPES.map(entry => (
               <Button
                 key={entry.key}
@@ -5126,7 +5155,7 @@ function RankingScreen() {
                   foregroundStyle={status === 1 ? accentColor() : "secondaryLabel"}
                 />,
               ]),
-          <Menu key="cat" title={nameOfCatIn(type, cat)} systemImage="square.grid.2x2">
+          <Menu key="cat" title={nameOfCatIn(type, cat)} systemImage="square.grid.2x2.fill">
             {catsOf(type).map(entry => (
               <Button
                 key={String(entry.id)}
@@ -5588,6 +5617,17 @@ function TocScreen({ bookId, bookTitle, currentUrl }: { bookId: string; bookTitl
     return -1
   }, [list, currentUrl])
 
+  // 目录动辄几千章：行文案（序号 / 转好的章名 / 是否当前章）一次算好，
+  // 免得每次重绘都对着全书跑一遍 map + punctOf
+  const rows = useMemo(() => {
+    return list.map((chapter, index) => ({
+      chapter: chapter,
+      no: String(index + 1),
+      title: punctOf(chapter.title),
+      active: index === currentIndex,
+    }))
+  }, [list, currentIndex])
+
   const jump = async () => {
     const raw = await Dialog.prompt({
       title: "跳转章节（1 - " + list.length + "）",
@@ -5647,11 +5687,11 @@ function TocScreen({ bookId, bookTitle, currentUrl }: { bookId: string; bookTitl
                 proxy.current = reader
                 return (
                   <LazyVStack spacing={2} padding={{ horizontal: 12, bottom: 40 }}>
-                    {list.map((chapter, index) => {
-                      const active = index === currentIndex
+                    {rows.map(row => {
+                      const active = row.active
                       return (
-                        <VStack key={chapter.url} tag={chapter.url} spacing={0} frame={{ maxWidth: "infinity" }}>
-                          <Button buttonStyle="plain" action={tap(() => read(chapter))}>
+                        <VStack key={row.chapter.url} tag={row.chapter.url} spacing={0} frame={{ maxWidth: "infinity" }}>
+                          <Button buttonStyle="plain" action={tap(() => read(row.chapter))}>
                             <HStack
                               spacing={8}
                               padding={pad(12, 10)}
@@ -5665,7 +5705,7 @@ function TocScreen({ bookId, bookTitle, currentUrl }: { bookId: string; bookTitl
                                 monospacedDigit={true}
                                 frame={{ width: 34, alignment: "trailing" }}
                               >
-                                {String(index + 1)}
+                                {row.no}
                               </Text>
                               <Text
                                 font="footnote"
@@ -5674,7 +5714,7 @@ function TocScreen({ bookId, bookTitle, currentUrl }: { bookId: string; bookTitl
                                 lineLimit={1}
                                 frame={{ maxWidth: "infinity", alignment: "leading" }}
                               >
-                                {punctOf(chapter.title)}
+                                {row.title}
                               </Text>
                               {active ? <Image systemName="bookmark.fill" font="caption2" foregroundStyle={accentColor()} /> : null}
                             </HStack>
@@ -7351,13 +7391,17 @@ function ReaderHUD({
   const [showBookStats, setShowBookStats] = useState<boolean>(false)
   // 本书已读时长胶囊：计时每 20 秒落一次盘，HUD 开着时跟着刷一次，
   // 不然胶囊上的数字会停在呼出工具栏那一刻。收起时停表，沉浸阅读零开销。
-  const [, setStatsTick] = useState<number>(0)
+  const [statsTick, setStatsTick] = useState<number>(0)
   useEffect(() => {
     if (!visible) return
     const timer = setInterval(() => setStatsTick((n) => n + 1), READ_TICK_MS)
     return () => clearInterval(timer)
   }, [visible])
-  const bookReadSec = readTimeOf(bookId)
+  // 已读时长 / 阅读速度读的都是 Storage：别放在渲染体里裸读，只在「换书 / 呼出 / 计时刷新」时读
+  const bookStats = useMemo(() => {
+    return { readSec: readTimeOf(bookId), paceSec: paceMedianSec(bookId) }
+  }, [bookId, visible, statsTick])
+  const bookReadSec = bookStats.readSec
   // 还需只精确到小时：满 1 小时四舍五入到整小时，不足 1 小时才显示分钟；已读精确到分钟
   const hourApproxText = (sec: number) =>
     sec >= 3600 ? Math.round(sec / 3600) + "小时" : Math.max(1, Math.round(sec / 60)) + "分钟"
@@ -7366,7 +7410,7 @@ function ReaderHUD({
   // 不被历史挂机污染）；样本不足时退回已读时长 × 进度等比估算；
   // 刚开书两者都估不准，就不给数字，显示「还需约 —」。
   const progressFrac = total > 1 && index > 0 ? index / (total - 1) : 0
-  const paceSec = paceMedianSec(bookId)
+  const paceSec = bookStats.paceSec
   const remainText =
     !canNext && total > 0
       ? "已到最后一章"
