@@ -1,1 +1,24 @@
-Ly8g6LW354K5562+5Yiw5YyF6KOFOuaLpuaIqumAmuefpeWtmOWFpeacrOWcsOWtmOWCqCzkuI3lvLnpgJrnn6U7TXVzZSDmr4/ml6Xor7vlj5Ys5Li05pyf5YmN5LiA5aSp5o+Q6YaSCihmdW5jdGlvbiAoKSB7CiAgdmFyIEtFWSA9ICJRRFJFQURFUl9MQVNUX05PVElGWSI7CiAgdmFyIG5vdGVzID0gW107CiAgJG5vdGlmaWNhdGlvbi5wb3N0ID0gZnVuY3Rpb24gKHRpdGxlLCBzdWJ0aXRsZSwgYm9keSkgewogICAgbm90ZXMucHVzaCh7IHQ6IERhdGUubm93KCksIHRpdGxlOiB0aXRsZSB8fCAiIiwgc3VidGl0bGU6IHN1YnRpdGxlIHx8ICIiLCBib2R5OiBib2R5IHx8ICIiIH0pOwogICAgdHJ5IHsgJHBlcnNpc3RlbnRTdG9yZS53cml0ZShKU09OLnN0cmluZ2lmeShub3RlcyksIEtFWSk7IH0gY2F0Y2ggKGUpIHt9CiAgfTsKICAvLyDku7vliqHlvIDlhbMo5LiO5Y6f5o+S5Lu25Y+C5pWw5LiA6Ie0Oua/gOWKsS/mr4/ml6Uv5oq95aWWL+avj+WRqOWFkeaNoi/nq6DoioLljaHniYflvIAs5aSn5ZKW6I2Q5Lmm5YWzKQogIFsiUURSRUFERVJfQURWX0pPQl9FTkFCTEUiLCJRRFJFQURFUl9FWFRSQV9BRFZfSk9CX0VOQUJMRSIsIlFEUkVBREVSX0xPVFRFUllfRU5BQkxFIiwiUURSRUFERVJfV0VFS0xZX0VYQ0hBTkdFX0VOQUJMRSIsIlFEUkVBREVSX0NIQVBURVJfQ0FSRF9FTkFCTEUiXS5mb3JFYWNoKGZ1bmN0aW9uIChrKSB7ICRwZXJzaXN0ZW50U3RvcmUud3JpdGUoInRydWUiLCBrKTsgfSk7CiAgJHBlcnNpc3RlbnRTdG9yZS53cml0ZSgiZmFsc2UiLCAiUURSRUFERVJfTUVTU0FHRV9CT1hfRU5BQkxFIik7CiAgJHBlcnNpc3RlbnRTdG9yZS53cml0ZSgiZmFsc2UiLCAiUURSRUFERVJfREVCVUciKTsKICAkaHR0cENsaWVudC5nZXQoImh0dHBzOi8vcmF3LmdpdGh1YnVzZXJjb250ZW50LmNvbS9ZdWhlbmcwMTAxL1gvbWFpbi9UYXNrcy9RRFJlYWRlci9xZHJlYWRlci5qcyIsIGZ1bmN0aW9uIChlcnIsIHJlc3AsIGRhdGEpIHsKICAgIGlmIChlcnIgfHwgIWRhdGEpIHsKICAgICAgdHJ5IHsgJHBlcnNpc3RlbnRTdG9yZS53cml0ZShKU09OLnN0cmluZ2lmeShbeyB0OiBEYXRlLm5vdygpLCB0aXRsZTogIui1t+eCueetvuWIsOWMheijhSIsIHN1YnRpdGxlOiAi5ouJ5Y+W5Y6f6ISa5pys5aSx6LSlIiwgYm9keTogU3RyaW5nKGVyciB8fCAiZW1wdHkiKSB9XSksIEtFWSk7IH0gY2F0Y2ggKGUpIHt9CiAgICAgICRkb25lKCk7CiAgICAgIHJldHVybjsKICAgIH0KICAgIHRyeSB7IGV2YWwoZGF0YSk7IH0gY2F0Y2ggKGUpIHsKICAgICAgdHJ5IHsgJHBlcnNpc3RlbnRTdG9yZS53cml0ZShKU09OLnN0cmluZ2lmeShbeyB0OiBEYXRlLm5vdygpLCB0aXRsZTogIui1t+eCueetvuWIsOWMheijhSIsIHN1YnRpdGxlOiAi5Y6f6ISa5pys5omn6KGM5byC5bi4IiwgYm9keTogU3RyaW5nKGUpIH1dKSwgS0VZKTsgfSBjYXRjaCAoZTIpIHt9CiAgICAgICRkb25lKCk7CiAgICB9CiAgfSk7Cn0pKCk7Cg==
+// 起点签到包装:拦截通知存入本地存储,不弹通知;Muse 每日读取,临期前一天提醒
+(function () {
+  var KEY = "QDREADER_LAST_NOTIFY";
+  var notes = [];
+  $notification.post = function (title, subtitle, body) {
+    notes.push({ t: Date.now(), title: title || "", subtitle: subtitle || "", body: body || "" });
+    try { $persistentStore.write(JSON.stringify(notes), KEY); } catch (e) {}
+  };
+  // 任务开关(与原插件参数一致:激励/每日/抽奖/每周兑换/章节卡片开,大咖荐书关)
+  ["QDREADER_ADV_JOB_ENABLE","QDREADER_EXTRA_ADV_JOB_ENABLE","QDREADER_LOTTERY_ENABLE","QDREADER_WEEKLY_EXCHANGE_ENABLE","QDREADER_CHAPTER_CARD_ENABLE"].forEach(function (k) { $persistentStore.write("true", k); });
+  $persistentStore.write("false", "QDREADER_MESSAGE_BOX_ENABLE");
+  $persistentStore.write("false", "QDREADER_DEBUG");
+  $httpClient.get("https://raw.githubusercontent.com/Yuheng0101/X/main/Tasks/QDReader/qdreader.js", function (err, resp, data) {
+    if (err || !data) {
+      try { $persistentStore.write(JSON.stringify([{ t: Date.now(), title: "起点签到包装", subtitle: "拉取原脚本失败", body: String(err || "empty") }]), KEY); } catch (e) {}
+      $done();
+      return;
+    }
+    try { eval(data); } catch (e) {
+      try { $persistentStore.write(JSON.stringify([{ t: Date.now(), title: "起点签到包装", subtitle: "原脚本执行异常", body: String(e) }]), KEY); } catch (e2) {}
+      $done();
+    }
+  });
+})();
