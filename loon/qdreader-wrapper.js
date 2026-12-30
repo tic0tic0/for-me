@@ -1,23 +1,50 @@
-// 起点签到包装:拦截通知存入本地存储,不弹通知;Muse 每日读取,临期前一天提醒
+// 起点签到包装脚本:原版全部功能 + 静默开关
+// 参数顺序(插件 argument 传入): 调试,激励,每日,抽奖,兑换,章节卡,大咖,静默
 (function () {
-  var KEY = "QDREADER_LAST_NOTIFY";
-  var notes = [];
+  var KEY = 'QDREADER_LAST_NOTIFY';
+  var args = [];
+  try {
+    var a = $argument;
+    if (typeof a === 'string') {
+      a = a.trim();
+      if (a.charAt(0) === '[') args = JSON.parse(a);
+      else if (a) args = a.split(',');
+    } else if (Array.isArray(a)) args = a;
+  } catch (e) { args = []; }
+  function sw(i, dft) {
+    if (args[i] === undefined || args[i] === null || args[i] === '') return dft;
+    return String(args[i]).trim().toLowerCase() === 'true';
+  }
+  var silent = sw(7, true);
+  try {
+    $persistentStore.write(String(sw(0, false)), 'QDREADER_DEBUG');
+    $persistentStore.write(String(sw(1, true)), 'QDREADER_ADV_JOB_ENABLE');
+    $persistentStore.write(String(sw(2, true)), 'QDREADER_EXTRA_ADV_JOB_ENABLE');
+    $persistentStore.write(String(sw(3, true)), 'QDREADER_LOTTERY_ENABLE');
+    $persistentStore.write(String(sw(4, true)), 'QDREADER_WEEKLY_EXCHANGE_ENABLE');
+    $persistentStore.write(String(sw(5, true)), 'QDREADER_CHAPTER_CARD_ENABLE');
+    $persistentStore.write(String(sw(6, false)), 'QDREADER_MESSAGE_BOX_ENABLE');
+  } catch (e) {}
+  var origPost = $notification.post.bind($notification);
   $notification.post = function (title, subtitle, body) {
-    notes.push({ t: Date.now(), title: title || "", subtitle: subtitle || "", body: body || "" });
-    try { $persistentStore.write(JSON.stringify(notes), KEY); } catch (e) {}
+    try {
+      var list = [];
+      var old = $persistentStore.read(KEY);
+      if (old) { try { list = JSON.parse(old) || []; } catch (e) { list = []; } }
+      list.push({ t: Date.now(), title: title || '', subtitle: subtitle || '', body: body || '' });
+      if (list.length > 7) list = list.slice(list.length - 7);
+      $persistentStore.write(JSON.stringify(list), KEY);
+    } catch (e) {}
+    if (!silent) origPost(title, subtitle, body);
   };
-  // 任务开关(与原插件参数一致:激励/每日/抽奖/每周兑换/章节卡片开,大咖荐书关)
-  ["QDREADER_ADV_JOB_ENABLE","QDREADER_EXTRA_ADV_JOB_ENABLE","QDREADER_LOTTERY_ENABLE","QDREADER_WEEKLY_EXCHANGE_ENABLE","QDREADER_CHAPTER_CARD_ENABLE"].forEach(function (k) { $persistentStore.write("true", k); });
-  $persistentStore.write("false", "QDREADER_MESSAGE_BOX_ENABLE");
-  $persistentStore.write("false", "QDREADER_DEBUG");
-  $httpClient.get("https://raw.githubusercontent.com/Yuheng0101/X/main/Tasks/QDReader/qdreader.js", function (err, resp, data) {
+  $httpClient.get('https://raw.githubusercontent.com/Yuheng0101/X/main/Tasks/QDReader/qdreader.js', function (err, resp, data) {
     if (err || !data) {
-      try { $persistentStore.write(JSON.stringify([{ t: Date.now(), title: "起点签到包装", subtitle: "拉取原脚本失败", body: String(err || "empty") }]), KEY); } catch (e) {}
+      $notification.post('起点读书', '签到脚本加载失败', String(err || 'empty'));
       $done();
       return;
     }
     try { eval(data); } catch (e) {
-      try { $persistentStore.write(JSON.stringify([{ t: Date.now(), title: "起点签到包装", subtitle: "原脚本执行异常", body: String(e) }]), KEY); } catch (e2) {}
+      $notification.post('起点读书', '签到脚本执行失败', String(e));
       $done();
     }
   });
