@@ -1,1 +1,4 @@
-IyFuYW1lPei1t+eCueetvuWIsCjpnZnpu5gpCiMhZGVzYz3ljIXoo4Xljp/nrb7liLDohJrmnKw66YCa55+l5LiN5by5LOWtmOWFpeacrOWcsOWtmOWCqOS+myBNdXNlIOivu+WPluS4tOacn+aPkOmGkuOAguWOn+aPkuS7tuaKk0Nvb2tpZeS/neeVmSzlhbblrprml7blt7LlgZznlKjjgIIKW1NjcmlwdF0KY3JvbiAiMzAgMCAqICogKiIgc2NyaXB0LXBhdGg9aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL3RpYzB0aWMwL2Zvci1tZS9tYWluL2xvb24vcWRyZWFkZXItd3JhcHBlci5qcywgdGltZW91dD0xMjAsIHRhZz3otbfngrnnrb7liLAo6Z2Z6buYKQo=
+#!name=起点签到(静默)
+#!desc=包装原签到脚本:通知不弹,存入本地存储供 Muse 读取临期提醒。原插件抓Cookie保留,其定时已停用。
+[Script]
+cron "30 0 * * *" script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/qdreader-wrapper.js, timeout=120, tag=起点签到(静默)
