@@ -5,7 +5,7 @@
 #!tag = 工具
 
 [Script]
-http-response ^https?:\/\/h5\.if\.qidian\.com\/argus\/api\/v1\/user\/getlogininfo script-path=https://raw.githubusercontent.com/Yuheng0101/X/main/Tasks/QDReader/qdreader.js, requires-body=1, tag=起点读书获取Cookie, argument=[false]
+http-response ^https?:\/\/h5\.if\.qidian\.com\/argus\/api\/v1\/user\/getlogininfo script-path=https://raw.githubusercontent.com/Yuheng0101/X/main/Tasks/QDReader/qdreader.js, requires-body=1, tag=起点读书获取Cookie, argument=false
 cron "30 0 * * *" script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/qdreader-wrapper.js, timeout=120, tag=起点签到(静默)
 
 [MITM]
