@@ -19,16 +19,11 @@
   if (!raw) { save({ ok: false, msg: '还没有采集到请求,请打开闲鱼搜一次' }); return; }
   var rec;
   try { rec = JSON.parse(raw); } catch (e) { save({ ok: false, msg: '采集数据损坏' }); return; }
-  // 换关键词:body 是 data=<urlencoded JSON>
-  var body = rec.body || '';
-  try {
-    var m = body.match(/^data=([^&]*)/);
-    if (m) {
-      var data = JSON.parse(decodeURIComponent(m[1]));
-      data.keyword = keyword; data.pageNumber = 1; data.rowsPerPage = 30;
-      body = 'data=' + encodeURIComponent(JSON.stringify(data));
-    }
-  } catch (e) {}
+  var body = 'data=' + encodeURIComponent(JSON.stringify({
+    keyword: keyword, pageNumber: 1, rowsPerPage: 30, page: 1,
+    fromFilter: false, fromSuggest: false, activeSearch: true,
+    searchReqFromPage: 'xyHome', bizFrom: 'home', searchTabType: ''
+  }));
   var headers = {};
   Object.keys(rec.headers || {}).forEach(function (k) {
     if (k === 'host' || k === 'content-length' || k === 'accept-encoding') return;
