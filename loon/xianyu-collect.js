@@ -1,10 +1,11 @@
-// 闲鱼搜索请求采集:存入本地,cookie只存本机;原样放行请求
+// 闲鱼网页版 cookie 采集(http-response,不阻塞):存入本地,cookie只存本机
 (function () {
   try {
     var h = ($request && $request.headers) || {};
-    var keep = {};
-    Object.keys(h).forEach(function (k) { keep[k.toLowerCase()] = h[k]; });
-    $persistentStore.write(JSON.stringify({ t: Date.now(), url: $request.url, headers: keep, body: $request.body || '' }), 'XIANYU_SEARCH_REQ');
+    var ck = h.Cookie || h.cookie || '';
+    if (ck.indexOf('_m_h5_tk') !== -1) {
+      $persistentStore.write(JSON.stringify({ t: Date.now(), cookie: ck }), 'XIANYU_WEB_COOKIE');
+    }
   } catch (e) {}
-  $done({ body: $request.body });
+  $done({});
 })();
