@@ -1,6 +1,6 @@
 #!name = 闲鱼查价
 #!desc = 定时查闲鱼同类价格。采集开关:用闲鱼搜索时自动保存请求头(cookie只存本机);查价开关:按定时复用请求头搜索并把价格存本地,供 Muse 读取提醒。
-#!icon = https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/5e/8d/2a/5e8d2a10-0000-0000-0000-000000000000/AppIcon-0-0-1x_U007emarketing-0-7-0-85-220.png/144x144.png
+#!icon = https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/39/a6/5d/39a65de3-ed88-b410-2835-c864e535cb32/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/144x144.png
 #!author = 小鱼
 #!date = 2027-01-01
 #!tag = 工具
