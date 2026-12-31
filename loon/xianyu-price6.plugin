@@ -1,0 +1,23 @@
+#!name = 闲鱼查价
+#!desc = 定时查闲鱼同类价格。采集开关:用闲鱼搜索时自动保存请求头(cookie只存本机);查价开关:按定时复用请求头搜索并把价格存本地,供 Muse 读取提醒。
+#!icon = https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/39/a6/5d/39a65de3-ed88-b410-2835-c864e535cb32/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/144x144.png
+#!author = 小鱼
+#!date = 2027-01-01
+#!tag = 工具
+#!arguments-desc = - 采集开关: ["true","false"] 开启后用闲鱼搜索时保存请求头\n\n- 查价开关: ["true","false"]\n\n- 查价时间1/2: cron表达式\n\n- 关键词: 要查的商品\n\n- 静默模式: ["true","false"] 开启后查价不弹通知
+
+[Argument]
+CAPTURE_ENABLE=switch,"true","false",tag=采集开关, desc=开启后用闲鱼搜索时保存请求头(cookie只存本机)
+PRICE_ENABLE=switch,"true","false",tag=查价开关, desc=开启后按定时自动查价
+CRON1=input,"0 11 * * *",tag=查价时间1, desc=默认每天11点
+CRON2=input,"30 16 * * *",tag=查价时间2, desc=默认每天16点30
+KEYWORD=input,"渔民湾肉蟹煲双人餐",tag=关键词, desc=要查价的商品关键词
+SILENT_MODE=switch,"true","false",tag=静默模式, desc=开启后查价不弹通知,结果存本地供 Muse 读取
+
+[Script]
+http-response ^https?:\/\/h5api\.m\.goofish\.com\/ script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-collect2.js, tag=闲鱼请求头采集, enable={CAPTURE_ENABLE}
+cron {CRON1} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-price2.js, timeout=60, tag=闲鱼查价, enable={PRICE_ENABLE}, argument=[{KEYWORD},{SILENT_MODE}]
+cron {CRON2} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-price2.js, timeout=60, tag=闲鱼查价, enable={PRICE_ENABLE}, argument=[{KEYWORD},{SILENT_MODE}]
+
+[MITM]
+hostname = %APPEND% h5api.m.goofish.com
