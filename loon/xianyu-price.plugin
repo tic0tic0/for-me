@@ -17,8 +17,8 @@ POLISH_ENABLE=switch,"true","false",tag=擦亮开关, desc=开启后在查价时
 
 [Script]
 http-response ^https?:\/\/((h5api\.m|www)\.goofish\.com\/|(acs\.m|g-acs\.m)\.goofish\.com\/gw\/mtop\.taobao\.idle\.(rule\.config|user\.action\.strategy)\/) script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-collect5.js, tag=闲鱼请求头采集, requires-body=false, enable={CAPTURE_ENABLE}
-cron {CRON1} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-price4.js, timeout=60, tag=闲鱼查价, enable={PRICE_ENABLE}, argument=[{KEYWORD},{SILENT_MODE}]
-cron {CRON2} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-price4.js, timeout=60, tag=闲鱼查价, enable={PRICE_ENABLE}, argument=[{KEYWORD},{SILENT_MODE}]
+cron {CRON1} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-price5.js, timeout=60, tag=闲鱼查价, enable={PRICE_ENABLE}, argument=[{KEYWORD},{SILENT_MODE}]
+cron {CRON2} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-price5.js, timeout=60, tag=闲鱼查价, enable={PRICE_ENABLE}, argument=[{KEYWORD},{SILENT_MODE}]
 
 cron {CRON1} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-polish3.js, timeout=120, tag=闲鱼一键擦亮, enable={POLISH_ENABLE}, argument=[{SILENT_MODE}]
 cron {CRON2} script-path=https://raw.githubusercontent.com/tic0tic0/for-me/main/loon/xianyu-polish3.js, timeout=120, tag=闲鱼一键擦亮, enable={POLISH_ENABLE}, argument=[{SILENT_MODE}]
