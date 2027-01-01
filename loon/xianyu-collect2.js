@@ -8,16 +8,18 @@
     var m = ck.match(/_m_h5_tk=([^;]+)/);
     var loggedIn = /(?:^|;\s*)(unb|cookie2)=[^;]+/.test(ck);
     if (m && loggedIn) {
-      var old = '';
+      var old = '', oldLoggedIn = false;
       try {
         var raw = $persistentStore.read('XIANYU_WEB_COOKIE');
         if (raw) {
-          var om = (JSON.parse(raw).cookie || '').match(/_m_h5_tk=([^;]+)/);
+          var oc = JSON.parse(raw).cookie || '';
+          var om = oc.match(/_m_h5_tk=([^;]+)/);
           if (om) old = om[1];
+          oldLoggedIn = /(?:^|;\s*)(unb|cookie2)=[^;]+/.test(oc);
         }
       } catch (e) {}
       $persistentStore.write(JSON.stringify({ t: Date.now(), cookie: ck }), 'XIANYU_WEB_COOKIE');
-      if (old !== m[1]) {
+      if (!oldLoggedIn || old !== m[1]) {
         $notification.post('闲鱼查价', 'Cookie 已更新', '网页版登录 cookie 采集成功,查价可以正常跑了');
       }
     }
