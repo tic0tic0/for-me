@@ -127,8 +127,11 @@ function md5utf8(input){
   var userId = src.cookie.map['unb'] || src.cookie.map['munb'] || '';
   if (!userId) { save({ ok: false, source: src.name, msg: 'cookie里没有unb/munb,无法拉在售列表' }); return; }
 
+  // 在售列表分页拉(每页30条会被拒,实测超限;用10条/页,最多5页)
+  var allItems = [], allSeen = {}, page = 1, lastData = {}, lastCardCount = null;
+  function fetchPage() {
   mtop('mtop.idle.web.xyh.item.list',
-    { needGroupInfo: true, pageNumber: 1, userId: String(userId), pageSize: 30 },
+    { needGroupInfo: true, pageNumber: page, userId: String(userId), pageSize: 10 },
     function (err, res) {
       if (err) { save({ ok: false, source: src.name, msg: '拉在售列表失败:' + err }); return; }
       if (!/SUCCESS/.test(res.ret)) {
@@ -151,11 +154,17 @@ function md5utf8(input){
         Object.keys(o).forEach(function (k) { walk(o[k]); });
       }
       var data = (res.json && res.json.data) || {};
+      lastData = data;
+      lastCardCount = Array.isArray(data.cardList) ? data.cardList.length : null;
       walk(data.cardList || data);
+      var fresh = items.filter(function (it) { return !allSeen[it.id]; });
+      fresh.forEach(function (it) { allSeen[it.id] = true; allItems.push(it); });
+      if (fresh.length && page < 5) { page++; fetchPage(); return; }
+      items = allItems;
       if (!items.length) {
-        save({ ok: false, source: src.name, msg: '在售列表里没找到宝贝', dataKeys: Object.keys(data),
-               cardCount: Array.isArray(data.cardList) ? data.cardList.length : null,
-               firstCardKeys: (data.cardList && data.cardList[0]) ? Object.keys(data.cardList[0]) : null });
+        save({ ok: false, source: src.name, msg: '在售列表里没找到宝贝', dataKeys: Object.keys(lastData),
+               cardCount: lastCardCount,
+               firstCardKeys: (lastData.cardList && lastData.cardList[0]) ? Object.keys(lastData.cardList[0]) : null });
         return;
       }
       items = items.slice(0, 30);
@@ -183,4 +192,6 @@ function md5utf8(input){
       }
       next();
     });
+  }
+  fetchPage();
 })();
