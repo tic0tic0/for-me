@@ -1,11 +1,13 @@
 // 闲鱼网页版 cookie 采集(http-response,不阻塞):存入本地,cookie只存本机
-// cookie 变化(首次采集/重新登录刷新)时弹一次通知,和起点抓 Cookie 通知一样;没变不打扰
+// 只认登录态 cookie:必须带 unb/cookie2 登录标记才保存并通知;
+// _m_h5_tk 游客访问也会发,不能拿它当采集成功。cookie 变化时弹一次通知,没变不打扰
 (function () {
   try {
     var h = ($request && $request.headers) || {};
     var ck = h.Cookie || h.cookie || '';
     var m = ck.match(/_m_h5_tk=([^;]+)/);
-    if (m) {
+    var loggedIn = /(?:^|;\s*)(unb|cookie2)=[^;]+/.test(ck);
+    if (m && loggedIn) {
       var old = '';
       try {
         var raw = $persistentStore.read('XIANYU_WEB_COOKIE');
@@ -16,7 +18,7 @@
       } catch (e) {}
       $persistentStore.write(JSON.stringify({ t: Date.now(), cookie: ck }), 'XIANYU_WEB_COOKIE');
       if (old !== m[1]) {
-        $notification.post('闲鱼查价', 'Cookie 已更新', '网页版 cookie 采集成功,查价可以正常跑了');
+        $notification.post('闲鱼查价', 'Cookie 已更新', '网页版登录 cookie 采集成功,查价可以正常跑了');
       }
     }
   } catch (e) {}
