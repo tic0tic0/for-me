@@ -140,9 +140,32 @@ function md5utf8(input){
           attemptSource(idx + 1);
           return;
         }
-        var prices = [];
-        var re = /"price"\s*:\s*"?([\d]+(?:\.[\d]+)?)/g, mm;
-        while ((mm = re.exec(body)) !== null) { var p = parseFloat(mm[1]); if (p > 0) prices.push(p); }
+        var prices = [], items = [], rawCount = 0;
+        try {
+          var jj = JSON.parse(body);
+          var list = (jj && jj.data && jj.data.resultList) || [];
+          rawCount = list.length;
+          var best = {};
+          list.forEach(function (it) {
+            var main = (((it || {}).data || {}).item || {}).main || {};
+            var ex = main.exContent || {};
+            var a = ((main.clickParam || {}).args) || {};
+            var price = parseFloat(a.price || ex.soldPrice || 0);
+            var title = String(ex.title || '');
+            if (!(price > 0) || title.indexOf('渔民湾') < 0) return;
+            var seller = a.seller_id || ex.userNickName || title;
+            if (!best[seller] || price < best[seller].price) {
+              best[seller] = { price: price, nick: ex.userNickName || '' };
+            }
+          });
+          Object.keys(best).forEach(function (k) { items.push(best[k]); });
+          items.sort(function (x, y) { return x.price - y.price; });
+          prices = items.map(function (x) { return x.price; });
+        } catch (e) {}
+        if (!prices.length) {
+          var re = /"price"\s*:\s*"?([\d]+(?:\.[\d]+)?)/g, mm;
+          while ((mm = re.exec(body)) !== null) { var p = parseFloat(mm[1]); if (p > 0) prices.push(p); }
+        }
         var tokenErr = /FAIL_SYS_TOKEN|TOKEN_EXOIRED|TOKEN_EMPTY|令牌过期/.test(body);
         // 不管成败,响应下发的新 cookie 都合并存回(令牌续命)
         var merged = mergeSetCookie(src.cookie, resp);
@@ -154,9 +177,9 @@ function md5utf8(input){
           var median = prices[Math.floor(prices.length / 2)];
           var tkNow = src.cookie.map['_m_h5_tk'] || '';
           var exp = parseInt((tkNow.split('_')[1] || ''), 10) || null;
-          save({ ok: true, source: src.name, tries: tries, count: prices.length, min: prices[0], median: median,
-                 prices: prices.slice(0, 30), tokenExp: exp,
-                 msg: '共' + prices.length + '条 最低' + prices[0] + ' 中位' + median + ' (' + src.name + ',第' + tries + '次)' });
+          save({ ok: true, source: src.name, tries: tries, count: prices.length, rawCount: rawCount, min: prices[0], median: median,
+                 prices: prices.slice(0, 30), items: items.slice(0, 30), tokenExp: exp,
+                 msg: '去重后' + prices.length + '个卖家 最低' + prices[0] + ' 中位' + median + ' (' + src.name + ',第' + tries + '次)' });
           return;
         }
         if (tokenErr && tries < 3) { attempt(); return; }
