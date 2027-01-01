@@ -127,14 +127,26 @@ function md5utf8(input){
   var userId = src.cookie.map['unb'] || src.cookie.map['munb'] || '';
   if (!userId) { save({ ok: false, source: src.name, msg: 'cookie里没有unb/munb,无法拉在售列表' }); return; }
 
-  // 在售列表分页拉(每页30条会被拒,实测超限;用10条/页,最多5页)
-  var allItems = [], allSeen = {}, page = 1, lastData = {}, lastCardCount = null;
+  // 在售列表分页拉(每页30条会被拒,实测超限;用20条/页,最多5页)
+  var allItems = [], allSeen = {}, page = 1, triedWeb = false, lastData = {}, lastCardCount = null;
   function fetchPage() {
   mtop('mtop.idle.web.xyh.item.list',
-    { needGroupInfo: true, pageNumber: page, userId: String(userId), pageSize: 10 },
+    { needGroupInfo: true, pageNumber: page, userId: String(userId), pageSize: 20 },
     function (err, res) {
       if (err) { save({ ok: false, source: src.name, msg: '拉在售列表失败:' + err }); return; }
       if (!/SUCCESS/.test(res.ret)) {
+        // App cookie 会话可能不被账号接口认,换网页版 cookie 重试一次
+        if (src.name === 'app' && !triedWeb) {
+          var web = loadSource('web');
+          if (web) {
+            triedWeb = true;
+            src = web;
+            userId = src.cookie.map['unb'] || src.cookie.map['munb'] || userId;
+            page = 1; allItems = []; allSeen = {};
+            fetchPage();
+            return;
+          }
+        }
         save({ ok: false, source: src.name, msg: '拉在售列表被拒:' + res.ret, bodyHead: res.body.slice(0, 200) });
         return;
       }
