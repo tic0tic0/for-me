@@ -34,7 +34,7 @@ function md5utf8(input){
     if (typeof a === 'string') { a = a.trim(); a=a.replace(/^\[|\]$/g,''); args=a.split(',').map(function(x){return x.trim().replace(/^"|"$/g,'')}); }
     else if (Array.isArray(a)) args = a;
   } catch (e) {}
-  var keyword = args[0] || '渔民湾肉蟹煲双人餐';
+  var keyword = args[0] || '渔民湾';
   var silent = String(args[1] === undefined ? 'true' : args[1]).toLowerCase() === 'true';
   function save(obj) {
     obj.t = Date.now(); obj.keyword = keyword;
