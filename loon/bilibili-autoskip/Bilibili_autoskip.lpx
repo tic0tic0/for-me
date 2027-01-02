@@ -1,0 +1,16 @@
+#!name=哔哩哔哩空降自动跳过
+#!desc=只挂 PlayViewUnite 自动跳过恰饭片段，不碰弹幕接口，适配 7.47 等老版本。数据来自「我将如闪电般空降」服务器，仅跳过已标记且至少 8 秒的赞助广告。原版弹幕空降请保持关闭。
+#!author=Xitaoyou
+#!tag=去广告
+#!system=iOS, iPadOS
+#!system_version=15
+#!loon_version=3.5.1(998)
+
+[Argument]
+autoSkip=switch, true, false, tag=自动跳过恰饭片段, desc=开：自动跳过已标记的赞助广告；关：不跳过。
+
+[Script]
+request if ${url} ~= /^https:\/\/(?:grpc\.biliapi\.net|app\.bilibili\.com)\/bilibili\.app\.playerunite\.v1\.Player\/PlayViewUnite$/i then script("https://raw.githubusercontent.com/Xitaoyou/xixiduo-loon-plugins/main/scripts/bilibili/auto-skip-experimental.js?v=8") with enable=${autoSkip}, tag="空降自动跳过", timeout=15, requires_body=true, binary_body_mode=true
+
+[MitM]
+hostname=grpc.biliapi.net, app.bilibili.com
